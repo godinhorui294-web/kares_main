@@ -4,6 +4,8 @@ best-history tracking.
 
 Each pool item: {path, code, fitness, mean_fitness, std, meta, gen}
 History: per-generation best {gen, best_fitness, path, notes}
+meta["family"] (set by the orchestrator via family.classify_family) drives the
+family-seat pruning: the best of every family survives capacity cuts.
 """
 import json
 import os
@@ -47,8 +49,41 @@ class AlgorithmPool:
         self.pool.sort(key=lambda x: x.get("fitness", float("-inf")), reverse=True)
 
     def prune(self):
-        if len(self.pool) > self.pool_size:
+        """Prune to capacity. With POOL_FAMILY_SEATS, the best candidate of
+        every family survives and the remaining slots are filled by fitness —
+        a MAP-elites-lite scheme so a minority family (e.g. SA in a GA-dominated
+        run) keeps one representative instead of being crowded out by pure
+        top-k fitness ranking."""
+        if len(self.pool) <= self.pool_size:
+            return
+        self._sort()
+        if not config.POOL_FAMILY_SEATS:
             self.pool = self.pool[: self.pool_size]
+            return
+        best_per_family: Dict[str, Dict] = {}
+        for item in self.pool:  # fitness-descending: first hit is the family best
+            fam = (item.get("meta") or {}).get("family") or "other"
+            if fam not in best_per_family:
+                best_per_family[fam] = item
+        kept = list(best_per_family.values())
+        if len(kept) < self.pool_size:
+            seated = {id(x) for x in kept}
+            for item in self.pool:
+                if len(kept) >= self.pool_size:
+                    break
+                if id(item) not in seated:
+                    kept.append(item)
+        self.pool = kept[: self.pool_size]
+        self._sort()
+
+    def family_counts(self) -> Dict[str, int]:
+        """Family distribution of the current pool (for logging and the
+        cross-generation trajectory)."""
+        counts: Dict[str, int] = {}
+        for item in self.pool:
+            fam = (item.get("meta") or {}).get("family") or "other"
+            counts[fam] = counts.get(fam, 0) + 1
+        return counts
 
     def best(self) -> Optional[Dict]:
         return self.pool[0] if self.pool else None
@@ -102,9 +137,10 @@ class AlgorithmPool:
         for i, item in enumerate(self.pool[:k], 1):
             meta = item.get("meta", {})
             name = meta.get("name", os.path.basename(item.get("path", "")))
+            family = meta.get("family", "?")
             lines.append(
                 f"#{i} fitness={item['fitness']:.2f} mean={item.get('mean_fitness',0):.2f} "
-                f"std={item.get('std',0):.2f} name={name} gen={item.get('gen',0)}"
+                f"std={item.get('std',0):.2f} name={name} family={family} gen={item.get('gen',0)}"
             )
             innov = meta.get("innovation", "")
             if innov:

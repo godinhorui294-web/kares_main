@@ -108,6 +108,9 @@ class DualReflection:
         nd = vertical.get("next_breakthrough_direction", "")
         if nd:
             parts.append(f"Breakthrough direction: {nd}")
+        fb = horizontal.get("family_bottleneck", "")
+        if fb:
+            parts.append(f"Family bottleneck (consider switching paradigm): {fb}")
         parts.append("scheduling algorithm combinatorial optimization metaheuristic "
                      "crossover mutation selection constraint handling encoding")
         return "\n".join(parts)
@@ -120,6 +123,9 @@ class DualReflection:
         lines.append("Defects to avoid: " + "; ".join(horizontal.get("avoid_defects", [])))
         lines.append("Improvement suggestions: " + "; ".join(horizontal.get("improvement_suggestions", [])))
         lines.append("Core bottleneck: " + horizontal.get("key_bottleneck", "unknown"))
+        if horizontal.get("family_bottleneck"):
+            lines.append("Family bottleneck: " + horizontal["family_bottleneck"]
+                         + " — consider generating the next candidate in a different algorithm family")
         lines.append("")
         lines.append("[Vertical reflection]")
         lines.append("Persistent features: " + "; ".join(vertical.get("persistent_features", [])))

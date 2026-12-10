@@ -243,7 +243,8 @@ class KnowledgeGraph:
                   success: bool = True,
                   weight: float = 1.0,
                   timestamp: Optional[str] = None,
-                  parent_fitness: Optional[float] = None):
+                  parent_fitness: Optional[float] = None,
+                  operator_cards: Optional[List[str]] = None):
         """
         Write one experiment result back: the raw log goes to a per-run
         sidecar, and the edge gets an incremental EWMA update.
@@ -281,6 +282,7 @@ class KnowledgeGraph:
             "best_so_far": best_so_far,
             "parent_fitness": parent_fitness,
             "success": success, "weight": weight,
+            "operator_cards": list(operator_cards or []),
             "timestamp": ts,
         })
 
@@ -311,6 +313,28 @@ class KnowledgeGraph:
                     e["vi"] = new_vi
                     e["last_observation"] = obs
                     e["last_updated"] = ts
+
+            # dimension-level attribution: accumulate the same observation into
+            # the declared operator cards (node_id::dimension) on this edge, so
+            # later analysis can tell which design dimension actually helped.
+            if operator_cards:
+                for card in operator_cards:
+                    if "::" not in card:
+                        continue
+                    card_node, dimension = card.rsplit("::", 1)
+                    if card_node != kid or dimension not in config.OPERATOR_CARD_DIMENSIONS:
+                        continue
+                    node_base = (self._node_index.get(kid) or {}).get("base_score", 0.5)
+                    dimension_stats = e.setdefault("dimension_stats", {})
+                    ds = dimension_stats.setdefault(
+                        dimension, {"vi": node_base, "label_stats": {}, "experiment_count": 0})
+                    ds["label_stats"][lk] = ds["label_stats"].get(lk, 0) + 1
+                    ds["experiment_count"] = ds.get("experiment_count", 0) + 1
+                    if obs is not None:
+                        old_dimension_vi = ds.get("vi", node_base)
+                        ds["vi"] = _clamp(alpha * obs + (1.0 - alpha) * old_dimension_vi, 0.0, 1.0)
+                        ds["last_observation"] = obs
+                        ds["last_updated"] = ts
 
     def _append_experiment_log(self, run_id: str, record: Dict):
         """Append the raw experiment log to outputs/<run_id>/experiment_log.jsonl (outside the graph)."""

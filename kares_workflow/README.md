@@ -20,7 +20,8 @@ Entry point: `from kares_workflow import KARESOrchestrator` (see
 | [knowledge_graph.py](knowledge_graph.py) | Knowledge graph: nodes (papers / workflow knowledge) + edges (knowledge↔problem, carrying `vi` values); EWMA (α=0.3) updates; accumulates across runs on disk |
 | [knowledge_graph_builder.py](knowledge_graph_builder.py) | One-shot migration: builds `knowledge_graph.json` from `knowledge_base_unified.json`; re-runnable (incremental merge) |
 | [knowledge_enrichment_agent.py](knowledge_enrichment_agent.py) | Distills **new knowledge entries** from the evolutionary trajectory at the end of a run into the graph (`K_w_<run_id>_<hash>`), with TF-IDF cosine dedup |
-| [algorithm_pool.py](algorithm_pool.py) | Candidate algorithm pool + cross-generation best-fitness history; fitness-descending, capacity-pruned |
+| [algorithm_pool.py](algorithm_pool.py) | Candidate algorithm pool + cross-generation best-fitness history; fitness-descending, capacity-pruned; with `POOL_FAMILY_SEATS` the best candidate of every algorithm family survives pruning (MAP-elites-lite) |
+| [family.py](family.py) | Heuristic algorithm-family classification (GA/SA/TS/PSO/ACO/DE/LS/...) from the algorithm name/code, with `# Family: X` header override; drives family tracking, pool family seats and structured sedimentation |
 | [dual_reflection.py](dual_reflection.py) | **Dual-track reflection**: horizontal (within-generation comparison) + vertical (cross-generation trajectory) → synthesized retrieval query + improvement-directions text injected into prompts |
 | [llm_client.py](llm_client.py) | Provider-agnostic LLM client (OpenAI-compatible protocol); supports deepseek / dashscope(qwen) / moonshot(kimi) |
 | [mechanical_barrier.py](mechanical_barrier.py) | **Mechanical barrier**: AST syntax pre-check → interface contract validation → sandbox pre-run → LLM evaluate/improve/verify repair loop |

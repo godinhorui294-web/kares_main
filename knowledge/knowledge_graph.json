@@ -2,7 +2,7 @@
   "meta": {
     "_schema_version": "1.0",
     "_created": "2026-07-29T12:34:06.057906",
-    "_last_updated": "2026-08-07T21:24:52.049924"
+    "_last_updated": "2026-12-10T21:38:35.867447"
   },
   "problems": [
     {
@@ -2031,6 +2031,211 @@
       "base_score_reason": "多次实验中观察到此现象，提示需要进一步检查算法的有效性。",
       "created_run_id": "run_20260807_130345",
       "created_at": "2026-08-07T21:24:52.042128"
+    },
+    {
+      "node_id": "K_s_sa_metropolis",
+      "kind": "seed",
+      "category": "SA",
+      "algorithm_name": "Simulated Annealing (Metropolis)",
+      "source": "Kirkpatrick, Gelatt & Vecchi (1983), Science",
+      "paper_id": "seed_sa_metropolis",
+      "description": "经典模拟退火：Metropolis 接受准则 + 几何降温 + 邻域搜索。",
+      "applicable_scenarios": [
+        "组合优化",
+        "调度",
+        "路径规划",
+        "约束优化"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 模拟退火 Simulated Annealing (SA); Metropolis acceptance; cooling schedule; 温度; 降温\nacceptance_criterion: Metropolis 准则，按 exp(-Δ/T) 接受较差解\ncooling_schedule: 几何降温 T←αT，α=0.90-0.99；可选重升温\nneighborhood_structure: swap / insertion / 2-opt\n编码: 排列编码 + 贪心解码\ninitial_population_strategy: 随机 + 最近邻构造\n参数: T0 采样估计；终止温度 1e-3；内循环 n^2\nconstraint_handling_details: 邻域后可行性修复"
+    },
+    {
+      "node_id": "K_s_sa_adaptive_reheat",
+      "kind": "seed",
+      "category": "SA",
+      "algorithm_name": "Adaptive Simulated Annealing",
+      "source": "Ingber (1989), Adaptive Simulated Annealing",
+      "paper_id": "seed_sa_adaptive",
+      "description": "自适应模拟退火：根据接受率/停滞调整降温，必要时重升温。",
+      "applicable_scenarios": [
+        "多峰优化",
+        "调度",
+        "参数敏感问题"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 自适应模拟退火 Adaptive Simulated Annealing (ASA); 接受率; 重升温; reheating\nacceptance_criterion: Metropolis + 接受率反馈\ncooling_schedule: 自适应降温；接受率低时重升温\nneighborhood_structure: 大邻域 ruin&recreate + 小邻域 swap/insert\n编码: 沿用问题编码\n参数: 目标接受率 0.2-0.4；重升温阈值 0.05\nconstraint_handling_details: 修复硬约束"
+    },
+    {
+      "node_id": "K_s_sa_memetic",
+      "kind": "seed",
+      "category": "SA",
+      "algorithm_name": "Memetic Simulated Annealing",
+      "source": "Handbook of Metaheuristics (SA + local search hybrid)",
+      "paper_id": "seed_sa_memetic",
+      "description": "模因模拟退火：SA 负责全局探索，局部搜索负责精英强化。",
+      "applicable_scenarios": [
+        "调度",
+        "车辆路径",
+        "大规模邻域问题"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 模因模拟退火 Memetic Simulated Annealing; SA + local search; 局部搜索\nlocal_search_details: 2-opt / insertion / swap 至局部最优\nacceptance_criterion: Metropolis\ncooling_schedule: 分段降温\n编码: 排列编码\ninitial_population_strategy: 贪心构造 + 随机扰动\n参数: 局部搜索频率与强度\nconstraint_handling_details: 只接受可行解"
+    },
+    {
+      "node_id": "K_s_ts_classic",
+      "kind": "seed",
+      "category": "TS",
+      "algorithm_name": "Tabu Search",
+      "source": "Glover (1989/1990), Tabu Search",
+      "paper_id": "seed_ts_classic",
+      "description": "经典禁忌搜索：禁忌表 + 任期 + 特赦准则 + 邻域搜索。",
+      "applicable_scenarios": [
+        "组合优化",
+        "调度",
+        "路径规划"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 禁忌搜索 Tabu Search (TS); tabu list; tabu tenure; aspiration; 禁忌表; 特赦\ntabu_list: 记录最近 move 或逆 move\ntabu_tenure: 固定任期 7-15\naspiration_criterion: 优于历史最优则特赦\nneighborhood_structure: swap / insertion / 2-opt\n编码: 排列编码\ninitial_population_strategy: 贪心构造 + 随机扰动\n参数: 候选列表长度；最大迭代；无改进终止\nconstraint_handling_details: 不可行 move 过滤"
+    },
+    {
+      "node_id": "K_s_ts_reactive",
+      "kind": "seed",
+      "category": "TS",
+      "algorithm_name": "Reactive Tabu Search",
+      "source": "Battiti & Tecchiolli (1994), The Reactive Tabu Search",
+      "paper_id": "seed_ts_reactive",
+      "description": "反应式禁忌搜索：根据循环/重复访问动态调整禁忌任期。",
+      "applicable_scenarios": [
+        "易循环的组合优化",
+        "调度",
+        "图着色"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 反应式禁忌搜索 Reactive Tabu Search (RTS); tabu tenure; 循环检测; 禁忌\ntabu_tenure: 反应式任期，循环时增大\naspiration_criterion: 历史最优 + 频率惩罚\nneighborhood_structure: 多邻域 swap/insert/2-opt/ruin&recreate\n编码: 沿用问题编码\n参数: 任期上下界；循环检测窗口\nconstraint_handling_details: 修复后进入候选集"
+    },
+    {
+      "node_id": "K_s_ts_path_relinking",
+      "kind": "seed",
+      "category": "TS",
+      "algorithm_name": "Tabu Search with Path Relinking",
+      "source": "Glover (1999), Scatter Search and Path Relinking",
+      "paper_id": "seed_ts_path_relinking",
+      "description": "禁忌搜索 + 路径重连：在精英解之间构造路径并取最优中间解。",
+      "applicable_scenarios": [
+        "调度",
+        "车辆路径",
+        "多峰组合优化"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 禁忌搜索 + 路径重连 Tabu Search + Path Relinking; 精英解; 路径\ntabu_list: 标准禁忌表\ntabu_tenure: 固定或自适应\naspiration_criterion: 历史最优 + 路径改进\nneighborhood_structure: TS 邻域 + 精英解路径重连\n编码: 沿用问题编码\n参数: 精英池大小；重连频率\nconstraint_handling_details: 中间解可行或修复"
+    },
+    {
+      "node_id": "K_s_aco_as",
+      "kind": "seed",
+      "category": "ACO",
+      "algorithm_name": "Ant System",
+      "source": "Dorigo, Maniezzo & Colorni (1996), Ant System",
+      "paper_id": "seed_aco_as",
+      "description": "蚁群系统：信息素 + 启发式信息驱动构造，按解质量更新信息素。",
+      "applicable_scenarios": [
+        "车辆路径",
+        "调度",
+        "网络路由"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 蚁群系统 Ant System (AS); 蚁群; 信息素; pheromone\npheromone_update: 按解质量更新 τ ← (1-ρ)τ + ΣΔτ\npheromone_evaporation: ρ=0.1-0.5\nderived_heuristics: p_ij ∝ τ^α · η^β；η 为距离/时间窗倒数\n编码: 构造图上的路径/任务序列\ninitial_population_strategy: m 只蚂蚁随机化构造\n参数: m, α, β, ρ\nconstraint_handling_details: 构造时只允许可行候选"
+    },
+    {
+      "node_id": "K_s_aco_mmas",
+      "kind": "seed",
+      "category": "ACO",
+      "algorithm_name": "MAX-MIN Ant System",
+      "source": "Stutzle & Hoos (2000), MAX-MIN Ant System",
+      "paper_id": "seed_aco_mmas",
+      "description": "最大-最小蚁群：信息素上下界 + 精英更新，抑制早熟。",
+      "applicable_scenarios": [
+        "车辆路径",
+        "调度",
+        "TSP"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 最大-最小蚁群 MAX-MIN Ant System (MMAS); 蚁群; 信息素; pheromone\npheromone_update: 仅精英/最优更新；裁剪到 [τ_min, τ_max]\npheromone_evaporation: ρ\nderived_heuristics: τ^α · η^β\n编码: 构造图编码\ninitial_population_strategy: 精英蚂蚁 + 随机构造\n参数: 精英数；τ_min/τ_max；α, β, ρ\nconstraint_handling_details: 构造可行性过滤"
+    },
+    {
+      "node_id": "K_s_aco_acs",
+      "kind": "seed",
+      "category": "ACO",
+      "algorithm_name": "Ant Colony System",
+      "source": "Dorigo & Gambardella (1997), Ant Colony System",
+      "paper_id": "seed_aco_acs",
+      "description": "蚁群系统 ACS：伪随机比例规则 + 局部/全局信息素更新。",
+      "applicable_scenarios": [
+        "车辆路径",
+        "调度",
+        "动态路径规划"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 蚁群系统 Ant Colony System (ACS); 蚁群; 信息素; pheromone; q0\npheromone_update: 局部更新 + 全局最优更新\npheromone_evaporation: ρ；局部 ξ\nderived_heuristics: 伪随机比例规则，q0 控制开发/探索\n编码: 构造图路径/任务序列\n参数: q0, α, β, ρ, ξ\nconstraint_handling_details: 仅可行候选"
+    },
+    {
+      "node_id": "K_s_pso_standard",
+      "kind": "seed",
+      "category": "PSO",
+      "algorithm_name": "Particle Swarm Optimization",
+      "source": "Kennedy & Eberhart (1995), Particle Swarm Optimization",
+      "paper_id": "seed_pso_standard",
+      "description": "标准粒子群：速度更新 + 个体/全局最优吸引 + 惯性权重。",
+      "applicable_scenarios": [
+        "连续优化",
+        "调度（随机键编码）",
+        "参数优化"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 粒子群优化 Particle Swarm Optimization (PSO); 粒子群; velocity; inertia; 速度; 惯性\nvelocity_update: v ← wv + c1r1(pbest-x) + c2r2(gbest-x)\ninertia_weight: 线性递减 0.9→0.4\n编码: 随机键/任务优先级向量\ninitial_population_strategy: 均匀随机 + 速度初始化\n参数: 种群规模; c1/c2; w\nconstraint_handling_details: 随机键解码；越界裁剪"
+    },
+    {
+      "node_id": "K_s_pso_adaptive",
+      "kind": "seed",
+      "category": "PSO",
+      "algorithm_name": "Adaptive Particle Swarm Optimization",
+      "source": "Zhan et al. (2009), Adaptive Particle Swarm Optimization",
+      "paper_id": "seed_pso_adaptive",
+      "description": "自适应粒子群：按多样性/停滞调整惯性权重与学习因子。",
+      "applicable_scenarios": [
+        "多峰连续优化",
+        "调度",
+        "参数优化"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 自适应粒子群 Adaptive Particle Swarm Optimization (APSO); 粒子群; velocity; inertia\nvelocity_update: 速度更新 + 精英学习/邻域拓扑\ninertia_weight: 按多样性/停滞自适应\n编码: 随机键/排列映射\n参数: 拓扑；学习因子；重启阈值\nconstraint_handling_details: 解码后修复"
+    },
+    {
+      "node_id": "K_s_pso_discrete",
+      "kind": "seed",
+      "category": "PSO",
+      "algorithm_name": "Discrete Particle Swarm Optimization",
+      "source": "Kennedy & Eberhart (1997), A Discrete Binary PSO",
+      "paper_id": "seed_pso_discrete",
+      "description": "离散粒子群：用 swap/insert 等离散 move 替代连续速度。",
+      "applicable_scenarios": [
+        "调度",
+        "TSP",
+        "车辆路径"
+      ],
+      "base_score": 0.5,
+      "base_score_reason": "经典范式种子，作为冷启动先验",
+      "text_for_index": "算法: 离散粒子群 Discrete Particle Swarm Optimization (DPSO); 粒子群; swap; velocity\nvelocity_update: 速度解释为 swap/insert move 概率\nneighborhood_structure: swap / insertion / 2-opt\ninertia_weight: 惯性控制 move 强度\n编码: 排列/随机键\n参数: move 阈值; 种群规模; c1/c2; w\nconstraint_handling_details: move 后修复"
     }
   ],
   "edges": [
@@ -3910,6 +4115,318 @@
       "knowledge_id": "K_w_run_20260807_130345_a4074ee9",
       "problem_id": "P_uav_firefighting",
       "vi": 0.7,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_metropolis",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_metropolis",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_adaptive_reheat",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_adaptive_reheat",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_memetic",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_sa_memetic",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_classic",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_classic",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_reactive",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_reactive",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_path_relinking",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_ts_path_relinking",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_as",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_as",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_mmas",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_mmas",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_acs",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_aco_acs",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_standard",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_standard",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_adaptive",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_adaptive",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_discrete",
+      "problem_id": "P_uav_firefighting",
+      "vi": 0.5,
+      "experiment_count": 0,
+      "label_stats": {
+        "positive": 0,
+        "neutral": 0,
+        "negative": 0
+      },
+      "last_observation": null,
+      "last_updated": null
+    },
+    {
+      "knowledge_id": "K_s_pso_discrete",
+      "problem_id": "P_cvrp_set_e",
+      "vi": 0.5,
       "experiment_count": 0,
       "label_stats": {
         "positive": 0,

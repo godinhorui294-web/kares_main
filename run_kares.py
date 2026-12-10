@@ -42,7 +42,12 @@ def main():
     parser.add_argument("--early-stop-gen1-fails", type=int,
                         default=config.EARLY_STOP_GEN1_FAILS,
                         help=f"Stop when the number of non-runnable gen-1 candidates reaches this value (0 = disabled, default {config.EARLY_STOP_GEN1_FAILS})")
+    parser.add_argument("--eval-workers", type=int, default=config.EVAL_MAX_WORKERS,
+                        help=f"Parallel instance evaluations per candidate (0 = auto, 1 = serial, default {config.EVAL_MAX_WORKERS})")
     args = parser.parse_args()
+
+    if args.eval_workers != config.EVAL_MAX_WORKERS:
+        config.EVAL_MAX_WORKERS = args.eval_workers
 
     # Runtime config overrides
     if args.candidates_per_gen != config.CANDIDATES_PER_GENERATION:
@@ -61,7 +66,8 @@ def main():
           f"Candidates per generation: {config.CANDIDATES_PER_GENERATION} | "
           f"Knowledge per candidate: {config.KNOWLEDGE_PER_CANDIDATE} | "
           f"Knowledge overlap: {'yes' if not config.KNOWLEDGE_GROUP_NON_OVERLAP else 'no'} | "
-          f"Gen-1 early-stop threshold: {config.EARLY_STOP_GEN1_FAILS}")
+          f"Gen-1 early-stop threshold: {config.EARLY_STOP_GEN1_FAILS} | "
+          f"Eval workers: {config.EVAL_MAX_WORKERS}")
 
     orchestrator = KARESOrchestrator(
         problem_name=args.problem,

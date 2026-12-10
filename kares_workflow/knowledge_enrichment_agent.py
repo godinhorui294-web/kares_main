@@ -169,7 +169,14 @@ class KnowledgeEnrichmentAgent:
         if exps:
             parts.append("[Success/experiment experience]")
             for e in exps[-8:]:
-                parts.append(f"- {e.get('text', '')[:200]}")
+                tags = []
+                if e.get("family"):
+                    tags.append(f"family={e['family']}")
+                if e.get("delta_fitness") is not None:
+                    d = e["delta_fitness"]
+                    tags.append(f"delta_vs_parent={d:+.2f}" if isinstance(d, (int, float)) else "")
+                tag_str = (" [" + ", ".join(t for t in tags if t) + "]") if tags else ""
+                parts.append(f"- {e.get('text', '')[:200]}{tag_str}")
         if forbids:
             parts.append("\n[Failure lessons]")
             for f in forbids[-6:]:

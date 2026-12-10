@@ -5,6 +5,10 @@ collect fitness.
 Design notes:
 - subprocess isolation: every instance runs in its own subprocess so dead
   loops / crashes never take down the main process.
+- parallel evaluation: instances run concurrently (ThreadPoolExecutor over
+  subprocesses); configure with EVAL_MAX_WORKERS / the max_workers argument.
+- runner script: written once per work_dir into a per-process temp dir
+  (cached by parameter set) so concurrent runs never share one file.
 - timeout control: EVAL_TIME_BUDGET_PER_INST seconds per instance.
 - automatic algorithm-class location: AST-based detection of the
   [scheduler class] (__init__ taking data_file) and the [algorithm class]
@@ -19,7 +23,10 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import textwrap
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Optional
 
 from . import config
@@ -351,12 +358,53 @@ main()
 ''').strip()
 
 
+# ---- runner script location ----
+# The runner used to be written to a fixed shared path (outputs/_eval_runner.py),
+# which concurrent runs (or parallel instance workers) would overwrite mid-run.
+# It is now written per work_dir (default: a per-process temp dir) and cached
+# per (work_dir, pop_size, generations, budget) so repeated calls never rewrite it.
+_RUNNER_CACHE: Dict = {}
+_RUNNER_CACHE_LOCK = threading.Lock()
+_PROCESS_TMPDIR: Optional[str] = None
+
+
+def _default_work_dir() -> str:
+    """Per-process temp dir holding the eval runner (shared by parallel workers
+    of this process, isolated from other concurrent runs)."""
+    global _PROCESS_TMPDIR
+    if _PROCESS_TMPDIR is None:
+        _PROCESS_TMPDIR = tempfile.mkdtemp(prefix="kares_eval_")
+    return _PROCESS_TMPDIR
+
+
+def _write_runner(work_dir: str, pop_size: int, generations: int,
+                  eval_ceiling: int) -> str:
+    """Write the runner script into work_dir (once per parameter set) and
+    return its path."""
+    key = (work_dir, pop_size, generations, eval_ceiling)
+    with _RUNNER_CACHE_LOCK:
+        cached = _RUNNER_CACHE.get(key)
+        if cached is not None:
+            return cached
+        os.makedirs(work_dir, exist_ok=True)
+        runner_path = os.path.join(work_dir, "_eval_runner.py")
+        runner_code = (_RUNNER_TEMPLATE
+                       .replace("__POP_SIZE__", str(pop_size))
+                       .replace("__GENERATIONS__", str(generations))
+                       .replace("__BUDGET__", str(eval_ceiling)))
+        with open(runner_path, "w", encoding="utf-8") as f:
+            f.write(runner_code)
+        _RUNNER_CACHE[key] = runner_path
+        return runner_path
+
+
 def _run_one(candidate_path: str, instance_path: str, seed: int,
              timeout: int = config.EVAL_TIME_BUDGET_PER_INST,
              env_scheduler_path: str = "",
              pop_size: Optional[int] = None,
              generations: Optional[int] = None,
-             budget: Optional[int] = None) -> Dict:
+             budget: Optional[int] = None,
+             work_dir: Optional[str] = None) -> Dict:
     """Run a single instance in a subprocess; returns the result dict.
 
     pop_size/generations/budget default to the pinned workflow values in
@@ -367,19 +415,18 @@ def _run_one(candidate_path: str, instance_path: str, seed: int,
     multi-population structures can complete their natural loop without
     being truncated mid-generation. Explicit test budgets are exact (no
     margin).
+
+    work_dir: directory holding the eval runner script; defaults to a
+    per-process temp dir so concurrent runs never share one runner file.
     """
-    runner_path = os.path.join(config.OUTPUTS_DIR, "_eval_runner.py")
-    os.makedirs(os.path.dirname(runner_path), exist_ok=True)
+    eff_pop = pop_size or config.EVAL_POP_SIZE
+    eff_gen = generations or config.EVAL_GENERATIONS
     if budget is not None:
         eval_ceiling = budget
     else:
         eval_ceiling = config.EVAL_BUDGET + config.EVAL_BUDGET_MARGIN
-    runner_code = (_RUNNER_TEMPLATE
-                   .replace("__POP_SIZE__", str(pop_size or config.EVAL_POP_SIZE))
-                   .replace("__GENERATIONS__", str(generations or config.EVAL_GENERATIONS))
-                   .replace("__BUDGET__", str(eval_ceiling)))
-    with open(runner_path, "w", encoding="utf-8") as f:
-        f.write(runner_code)
+    runner_path = _write_runner(work_dir or _default_work_dir(),
+                                eff_pop, eff_gen, eval_ceiling)
 
     try:
         proc = subprocess.run(
@@ -416,9 +463,17 @@ def _run_one(candidate_path: str, instance_path: str, seed: int,
 def evaluate_algorithm(candidate_path: str, instance_files: List[str],
                        seed: int = 42,
                        timeout_per_inst: int = config.EVAL_TIME_BUDGET_PER_INST,
-                       env_scheduler_path: str = "") -> Dict:
+                       env_scheduler_path: str = "",
+                       max_workers: Optional[int] = None,
+                       work_dir: Optional[str] = None) -> Dict:
     """
     Evaluate a candidate algorithm across multiple instances.
+
+    Instances run in parallel subprocesses (thread pool; subprocesses release
+    the GIL and are crash-isolated). max_workers overrides
+    config.EVAL_MAX_WORKERS (0/None = auto: min(8, CPU count)); 1 restores the
+    old serial behavior. work_dir overrides where the eval runner script is
+    written (default: per-process temp dir).
 
     Returns:
         {
@@ -433,13 +488,35 @@ def evaluate_algorithm(candidate_path: str, instance_files: List[str],
             budget_exhausted_count: int, # instances that hit the eval budget
         }
     """
+    workers = max_workers if max_workers is not None else config.EVAL_MAX_WORKERS
+    if not workers or workers <= 0:
+        workers = min(8, os.cpu_count() or 1)
+    workers = max(1, min(workers, len(instance_files))) if instance_files else 1
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_run_one, candidate_path, inst, seed,
+                                   timeout_per_inst, env_scheduler_path,
+                                   work_dir=work_dir)
+                       for inst in instance_files]
+            results = []
+            for fut in futures:
+                try:
+                    results.append(fut.result())
+                except Exception as e:  # worker thread failure: count as instance error
+                    results.append({"ok": False, "error": f"worker: {repr(e)}",
+                                    "best_fitness": None})
+    else:
+        results = [_run_one(candidate_path, inst, seed, timeout=timeout_per_inst,
+                            env_scheduler_path=env_scheduler_path,
+                            work_dir=work_dir)
+                   for inst in instance_files]
+
     fitnesses: List[Optional[float]] = []
     errors = []
     evals_used: List[Optional[int]] = []
     budget_exhausted_count = 0
-    for inst in instance_files:
-        res = _run_one(candidate_path, inst, seed, timeout=timeout_per_inst,
-                       env_scheduler_path=env_scheduler_path)
+    for inst, res in zip(instance_files, results):
         evals_used.append(res.get("evals_used"))
         if res.get("budget_exhausted"):
             budget_exhausted_count += 1

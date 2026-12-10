@@ -18,6 +18,7 @@ Compare the algorithms in the pool structurally along the following dimensions:
 - Encoding and operators (permutation encoding, two-layer encoding; crossover/mutation operator types)
 - Resource/ammo/range handling (resupply strategies, timing of range checks)
 - Parameters and population strategies (population size, elitism ratio, adaptive control)
+- **Algorithm family** (GA / SA / TS / PSO / ACO / DE / local-search hybrids): whether the pool is dominated by a single family and whether that family itself — not just its current operators — has become the bottleneck
 - **Innovation and originality**: whether each algorithm proposes new structures/operators/mechanisms or merely tunes parameters or reuses existing schemes; which innovations couple most tightly with the problem characteristics
 
 ## Output Format (strict JSON)
@@ -27,6 +28,7 @@ Compare the algorithms in the pool structurally along the following dimensions:
   "avoid_defects": ["design defect 1 to avoid", "..."],
   "improvement_suggestions": ["actionable specific improvement suggestion 1", "..."],
   "key_bottleneck": "the core bottleneck currently blocking fitness gains (one sentence)",
+  "family_bottleneck": "If (and only if) the pool is dominated by one algorithm family and incremental improvements within that family have stalled, name the family and briefly justify a switch to a different paradigm; otherwise empty string",
   "innovation_assessment": {
     "high_innovation_algorithms": ["algorithm name/identifier 1", "..."],
     "low_innovation_algorithms": ["algorithm name/identifier 2", "..."],

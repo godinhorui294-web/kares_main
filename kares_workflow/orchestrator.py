@@ -22,6 +22,7 @@ from .coders import get_coder
 from .mechanical_barrier import MechanicalBarrier
 from .evaluator import evaluate_algorithm
 from .knowledge_enrichment_agent import KnowledgeEnrichmentAgent
+from .family import classify_family
 
 
 class KARESOrchestrator:
@@ -40,8 +41,11 @@ class KARESOrchestrator:
             raise RuntimeError(f"No instance files found for problem '{problem_name}' "
                                f"(pattern={self.problem.instance_pattern}).")
 
-        # run_id isolation: all per-run artifacts go to outputs/run_<timestamp>/ to avoid overwrites
-        self.run_id = f"run_{time.strftime('%Y%m%d_%H%M%S')}"
+        # run_id isolation: all per-run artifacts go to outputs/run_<timestamp>/ to avoid
+        # overwrites. Milliseconds + random suffix keep concurrent runs in the same
+        # second from colliding.
+        _stamp = time.strftime('%Y%m%d_%H%M%S') + f"_{int(time.time() * 1000) % 1000:03d}"
+        self.run_id = f"run_{_stamp}_{random.randrange(256):02x}"
         self.run_dir = os.path.join(config.OUTPUTS_DIR, self.run_id)
         config.CANDIDATES_DIR = os.path.join(self.run_dir, "candidates")
         config.CHECKPOINTS_DIR = os.path.join(self.run_dir, "checkpoints")
@@ -65,6 +69,10 @@ class KARESOrchestrator:
 
         self.log_path = os.path.join(config.LOGS_DIR, "run.log")
         self._log(f"Run ID: {self.run_id} → {self.run_dir}")
+        self._eval_work_dir = os.path.join(self.run_dir, "logs")  # eval runner script lives here
+        workers = config.EVAL_MAX_WORKERS
+        self._log(f"Eval workers: {'auto' if not workers or workers <= 0 else workers} "
+                  f"({'serial' if workers == 1 else 'parallel'})")
         self._init_baseline(skip_eval=skip_baseline_eval)
 
     # ---- initialize the baseline seed ----
@@ -91,7 +99,8 @@ class KARESOrchestrator:
             # skip requested but nothing cached: evaluate once
             self._log("Skip requested but no cache available; running one baseline evaluation...")
             res = evaluate_algorithm(baseline_path, self.instance_files, seed=self.seed,
-                                     env_scheduler_path=self.problem.env_scheduler_path)
+                                     env_scheduler_path=self.problem.env_scheduler_path,
+                                     work_dir=self._eval_work_dir)
             baseline_fitness = res["mean_fitness"]
             self._log(f"Baseline result: mean_fitness={baseline_fitness:.2f} "
                       f"completed={res['completed']}/{res['total']} std={res['std']:.2f}")
@@ -99,7 +108,8 @@ class KARESOrchestrator:
             # default: evaluate the baseline
             self._log(f"Evaluating baseline ({len(self.instance_files)} instances)...")
             res = evaluate_algorithm(baseline_path, self.instance_files, seed=self.seed,
-                                     env_scheduler_path=self.problem.env_scheduler_path)
+                                     env_scheduler_path=self.problem.env_scheduler_path,
+                                     work_dir=self._eval_work_dir)
             baseline_fitness = res["mean_fitness"]
             self._log(f"Baseline result: mean_fitness={baseline_fitness:.2f} "
                       f"completed={res['completed']}/{res['total']} std={res['std']:.2f}")
@@ -107,7 +117,8 @@ class KARESOrchestrator:
                 self._log(f"Baseline errors: {res['errors'][:2]}")
 
         self.pool.seed(baseline_path, code, baseline_fitness,
-                       meta={"name": "baseline_soga", "innovation": "single-objective GA baseline"})
+                       meta={"name": "baseline_soga", "innovation": "single-objective GA baseline",
+                             "family": classify_family("baseline", code)})
         self.diversity.register(code, baseline_path)
         self.best_fitness = baseline_fitness
         self.baseline_fitness = baseline_fitness
@@ -144,7 +155,7 @@ class KARESOrchestrator:
                     self._analyze_gen1_failures(failed)
                     break
 
-            self.pool.record_generation(gen, notes=f"gen{gen}")
+            self.pool.record_generation(gen, notes=f"gen{gen} pool_families={self.pool.family_counts()}")
             self._checkpoint(gen)
 
             cur_best = self.pool.best()["fitness"] if self.pool.best() else self.best_fitness
@@ -223,6 +234,7 @@ class KARESOrchestrator:
         # (4) per-candidate generation, barrier, evaluation and vi write-back
         any_improved = False
         generation_results = []
+        gen_families: Dict[int, str] = {}  # candidate idx -> algorithm family (sedimentation / tracking)
         n_candidates = len(plan)
 
         # In-generation snapshot: every candidate of this generation samples
@@ -279,9 +291,23 @@ class KARESOrchestrator:
                 # formatting (the fusion layer uses the fusion format)
                 if not adaptive and knowledge_mode == "dual_fuse" and len(kg_items) >= 2:
                     knowledge_text = self.kb.format_knowledge_fusion(kg_items)
+                elif config.OPERATOR_CARDS_ENABLED:
+                    knowledge_text = self.kb.format_knowledge_cards(
+                        kg_items, max_cards=config.OPERATOR_CARDS_PER_CANDIDATE)
                 else:
                     knowledge_text = self.kb.format_knowledge(kg_items)
                 retrieved_ids = [it.get("node_id") or it["id"] for it in kg_items]
+
+                # Candidate mode drives the tiered innovation requirement. In
+                # adaptive_rank mode the layered plan is only used for parent
+                # sampling, so derive the mode from the stagnation streak instead
+                # of passing a misleading exploit/fuse/explore label.
+                if adaptive:
+                    candidate_mode = ("explore" if self.no_improve >= config.STAGNATION_TRIGGER
+                                      else "exploit")
+                else:
+                    candidate_mode = layer
+                self._log(f"    Candidate mode={candidate_mode}")
 
                 candidate = self.generator.generate(
                     best_algorithm=parent_code,
@@ -290,6 +316,7 @@ class KARESOrchestrator:
                     forbidden_patterns=self.kb.forbidden_patterns_text(),
                     gen=gen,
                     knowledge_ids=retrieved_ids,
+                    candidate_mode=candidate_mode,
                 )
                 if not candidate:
                     self._log(f"    Candidate {cidx}: generation failed (no code extracted).")
@@ -308,8 +335,17 @@ class KARESOrchestrator:
                     candidate["path"] = new_path
 
                 # borrowed knowledge ids: prefer the subset declared in the
-                # candidate header; fall back to the whole retrieved group
-                candidate_kids = candidate.get("knowledge_ids") or retrieved_ids
+                # candidate header; fall back to the whole retrieved group.
+                # If only operator cards are declared, derive node ids from them.
+                operator_cards = candidate.get("operator_cards") or []
+                declared_ids = candidate.get("knowledge_ids") or []
+                if not declared_ids and operator_cards:
+                    declared_ids = list(dict.fromkeys(
+                        c.split("::", 1)[0] for c in operator_cards if "::" in c))
+                candidate_kids = declared_ids or retrieved_ids
+                # algorithm family (tracked per candidate; see family.py)
+                family = classify_family(candidate["name"], candidate.get("code", ""))
+                gen_families[cidx] = family
                 mode_info = f"[mode={candidate.get('mode', '?')}"
                 if candidate.get("fallback_reason"):
                     mode_info += f", fallback: {candidate['fallback_reason']}"
@@ -330,13 +366,15 @@ class KARESOrchestrator:
                 if not bar["passed"]:
                     self._log(f"    Candidate {cidx} failed the barrier ({bar['rounds']} rounds).")
                     self.kb.update_vi(candidate_kids, fitness=0.0, run_id=self.run_id,
-                                      gen=gen, success=False, parent_fitness=parent_fitness)
+                                      gen=gen, success=False, parent_fitness=parent_fitness,
+                                      operator_cards=operator_cards)
                     self.kb.save_graph(backup=False)
                     if bar.get("forbidden_pattern"):
                         self.kb.sediment(bar["forbidden_pattern"])
                     generation_results.append({
                         "idx": cidx, "layer": layer, "status": "barrier_fail",
-                        "knowledge_ids": candidate_kids, "fitness": 0.0,
+                        "knowledge_ids": candidate_kids,
+                        "operator_cards": operator_cards, "fitness": 0.0,
                         "parent_fitness": parent_fitness,
                     })
                     continue
@@ -360,18 +398,21 @@ class KARESOrchestrator:
                 # (6) evaluation
                 self._log(f"    [6] Evaluating candidate {cidx}...")
                 res = evaluate_algorithm(bar["path"], self.instance_files, seed=self.seed,
-                                         env_scheduler_path=self.problem.env_scheduler_path)
+                                         env_scheduler_path=self.problem.env_scheduler_path,
+                                         work_dir=self._eval_work_dir)
                 if not res["ok"]:
                     self._log(f"    Candidate {cidx} evaluation failed: {res['errors'][:2]}")
                     self.kb.update_vi(candidate_kids, fitness=0.0, run_id=self.run_id,
-                                      gen=gen, success=False, parent_fitness=parent_fitness)
+                                      gen=gen, success=False, parent_fitness=parent_fitness,
+                                      operator_cards=operator_cards)
                     self.kb.save_graph(backup=False)
                     self.kb.sediment({"type": "forbidden",
                                       "text": f"Candidate {cidx} failed on all instances: {res['errors'][:1]}",
                                       "source": bar["path"]})
                     generation_results.append({
                         "idx": cidx, "layer": layer, "status": "eval_fail",
-                        "knowledge_ids": candidate_kids, "fitness": 0.0,
+                        "knowledge_ids": candidate_kids,
+                        "operator_cards": operator_cards, "fitness": 0.0,
                         "parent_fitness": parent_fitness,
                     })
                     continue
@@ -382,7 +423,8 @@ class KARESOrchestrator:
                 weight = res["completed"] / max(res["total"], 1)
                 self.kb.update_vi(candidate_kids, fitness=res["mean_fitness"],
                                   run_id=self.run_id, gen=gen, success=True, weight=weight,
-                                  parent_fitness=parent_fitness)
+                                  parent_fitness=parent_fitness,
+                                  operator_cards=operator_cards)
                 self.kb.save_graph(backup=False)
 
                 # (7) pool update
@@ -391,10 +433,12 @@ class KARESOrchestrator:
                     mean_fitness=res["mean_fitness"], std=res["std"],
                     meta={"name": candidate["name"],
                           "innovation": candidate["innovation"],
+                          "family": family,
                           "gen": gen,
                           "layer": layer,
                           "parent_fitness": parent_fitness,
-                          "knowledge_ids": candidate_kids},
+                          "knowledge_ids": candidate_kids,
+                          "operator_cards": operator_cards},
                     gen=gen,
                 )
                 any_improved = True
@@ -402,6 +446,7 @@ class KARESOrchestrator:
                     "idx": cidx, "layer": layer, "status": "success",
                     "name": candidate["name"],
                     "knowledge_ids": candidate_kids,
+                    "operator_cards": operator_cards,
                     "fitness": res["mean_fitness"],
                     "parent_fitness": parent_fitness,
                 })
@@ -419,20 +464,27 @@ class KARESOrchestrator:
         self._last_gen_results = generation_results  # for the early-stop check in run()
         self._log("[8] Knowledge sedimentation...")
         for r in generation_results:
+            _f, _p = r.get("fitness"), r.get("parent_fitness")
+            _delta = (_f - _p) if isinstance(_f, (int, float)) and isinstance(_p, (int, float)) else None
             self.kb.sediment({
                 "type": "experience",
                 "text": (f"Gen {gen} candidate {r['idx']} [{r['layer']}/{r.get('status')}]: "
                          f"fitness={r.get('fitness')}; "
                          f"parent={r.get('parent_fitness')}; "
                          f"borrowed={r['knowledge_ids']}; "
+                         f"operators={r.get('operator_cards', [])}; "
                          f"bottleneck={refl['horizontal'].get('key_bottleneck','')}"),
                 "source": f"gen{gen}",
                 "fitness": r.get("fitness"),
                 "parent_fitness": r.get("parent_fitness"),
+                "delta_fitness": _delta,
+                "family": gen_families.get(r["idx"]),
                 "knowledge_ids": r["knowledge_ids"],
+                "operator_cards": r.get("operator_cards", []),
                 "status": r["status"],
                 "layer": r["layer"],
             })
+        self._log(f"    Pool family distribution: {self.pool.family_counts()}")
         return any_improved
 
     def _build_candidate_plan(self):

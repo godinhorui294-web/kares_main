@@ -11,7 +11,7 @@ from typing import Optional
 from .. import config
 from ..llm_client import LLMClient
 from ..problem_loader import ProblemLoader
-from ._utils import extract_code, _parse_header
+from ._utils import extract_code, _parse_header, _parse_operator_cards
 
 
 class BaseCoder:
@@ -24,7 +24,8 @@ class BaseCoder:
     def generate(self, *, best_algorithm: str, reflection_text: str,
                  knowledge_text: str, forbidden_patterns: str,
                  gen: int,
-                 knowledge_ids: list = None) -> Optional[dict]:
+                 knowledge_ids: list = None,
+                 candidate_mode: str = "exploit") -> Optional[dict]:
         """
         Generate a candidate algorithm in a single full-code shot.
 
@@ -47,6 +48,7 @@ class BaseCoder:
             knowledge=knowledge_text,
             forbidden_patterns=forbidden_patterns,
             knowledge_ids=_format_knowledge_ids(knowledge_ids),
+            candidate_mode=candidate_mode,
         )
 
         # Extra code-block format hints only apply in fallback mode; never
@@ -77,6 +79,7 @@ class BaseCoder:
             return None
 
         name, innovation, declared_ids = _parse_header(code)
+        operator_cards = _parse_operator_cards(code[:800])
         path = os.path.join(config.CANDIDATES_DIR, f"candidate_gen{gen:03d}_{name}.py")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -86,7 +89,8 @@ class BaseCoder:
         return {"path": path, "code": code, "name": name,
                 "innovation": innovation, "raw": raw,
                 "mode": "base", "fallback_reason": None,
-                "knowledge_ids": declared_ids or list(knowledge_ids or [])}
+                "knowledge_ids": declared_ids or list(knowledge_ids or []),
+                "operator_cards": operator_cards}
 
 
 def _format_knowledge_ids(knowledge_ids) -> str:

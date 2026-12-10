@@ -27,7 +27,7 @@ from typing import Optional
 from .. import config
 from ..llm_client import LLMClient
 from ..problem_loader import ProblemLoader
-from ._utils import _parse_header
+from ._utils import _parse_header, _parse_operator_cards
 from .base_coder import BaseCoder, _format_knowledge_ids
 from .apply import apply_diff_with_retry
 from .diff_prompts import build_diff_format_suffix
@@ -51,7 +51,8 @@ class DiffCoder:
     def generate(self, *, best_algorithm: str, reflection_text: str,
                  knowledge_text: str, forbidden_patterns: str,
                  gen: int,
-                 knowledge_ids: list = None) -> Optional[dict]:
+                 knowledge_ids: list = None,
+                 candidate_mode: str = "exploit") -> Optional[dict]:
         """
         Generate a candidate algorithm incrementally via SEARCH/REPLACE.
 
@@ -68,6 +69,7 @@ class DiffCoder:
                 best_algorithm=best_algorithm, reflection_text=reflection_text,
                 knowledge_text=knowledge_text, forbidden_patterns=forbidden_patterns,
                 gen=gen, knowledge_ids=knowledge_ids,
+                candidate_mode=candidate_mode,
             )
             if result is None:
                 return None
@@ -88,6 +90,7 @@ class DiffCoder:
             knowledge=knowledge_text,
             forbidden_patterns=forbidden_patterns,
             knowledge_ids=_format_knowledge_ids(knowledge_ids),
+            candidate_mode=candidate_mode,
         )
         # Inject diff format instructions dynamically
         user_prompt += "\n\n" + build_diff_format_suffix()
@@ -115,6 +118,7 @@ class DiffCoder:
                 if extracted and len(extracted) > _MIN_BASE_LEN and "class " in extracted:
                     _logger.info("LLM output has no SEARCH/REPLACE format but a complete code block was extracted; skipping the diff pipeline")
                     name, innovation, declared_ids = _parse_header(extracted)
+                    operator_cards = _parse_operator_cards(extracted[:800])
                     path = os.path.join(config.CANDIDATES_DIR, f"candidate_gen{gen:03d}_{name}.py")
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "w", encoding="utf-8") as f:
@@ -123,7 +127,8 @@ class DiffCoder:
                             "innovation": innovation, "raw": raw_diff,
                             "mode": "base",
                             "fallback_reason": "llm_output_full_code_instead_of_diff",
-                            "knowledge_ids": declared_ids or list(knowledge_ids or [])}
+                            "knowledge_ids": declared_ids or list(knowledge_ids or []),
+                            "operator_cards": operator_cards}
                 else:
                     _logger.warning(f"LLM output not in diff format and no complete code extracted (length={len(raw_diff)}); falling back to BaseCoder")
             else:
@@ -134,6 +139,7 @@ class DiffCoder:
                 best_algorithm=best_algorithm, reflection_text=reflection_text,
                 knowledge_text=knowledge_text, forbidden_patterns=forbidden_patterns,
                 gen=gen, knowledge_ids=knowledge_ids,
+                candidate_mode=candidate_mode,
             )
             if result is None:
                 return None
@@ -151,6 +157,7 @@ class DiffCoder:
                 knowledge=knowledge_text,
                 forbidden_patterns=forbidden_patterns,
                 knowledge_ids=_format_knowledge_ids(knowledge_ids),
+                candidate_mode=candidate_mode,
             )
             new_user += "\n\n" + build_diff_format_suffix()
             if retry_note:
@@ -180,6 +187,7 @@ class DiffCoder:
             if extracted and len(extracted) > _MIN_BASE_LEN and "class " in extracted:
                 logger.info("Diff format failed, but a complete code block was extracted from the raw LLM output")
                 name, innovation, declared_ids = _parse_header(extracted)
+                operator_cards = _parse_operator_cards(extracted[:800])
                 path = os.path.join(config.CANDIDATES_DIR, f"candidate_gen{gen:03d}_{name}.py")
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
@@ -188,7 +196,8 @@ class DiffCoder:
                         "innovation": innovation, "raw": raw_diff,
                         "mode": "base",
                         "fallback_reason": "diff_failed_but_extracted_full_code",
-                        "knowledge_ids": declared_ids or list(knowledge_ids or [])}
+                        "knowledge_ids": declared_ids or list(knowledge_ids or []),
+                        "operator_cards": operator_cards}
 
             # Last resort: re-invoke BaseCoder (costs one extra API call)
             logger.info("Diff failed and no code could be extracted from the raw output; falling back to BaseCoder")
@@ -196,6 +205,7 @@ class DiffCoder:
                 best_algorithm=best_algorithm, reflection_text=reflection_text,
                 knowledge_text=knowledge_text, forbidden_patterns=forbidden_patterns,
                 gen=gen, knowledge_ids=knowledge_ids,
+                candidate_mode=candidate_mode,
             )
             if result is None:
                 return None
@@ -206,6 +216,7 @@ class DiffCoder:
         # Success (partial success counts): parse header and write to disk
         # The header comment in patched should have been updated via SEARCH/REPLACE
         name, innovation, declared_ids = _parse_header(patched)
+        operator_cards = _parse_operator_cards(patched[:800])
         path = os.path.join(config.CANDIDATES_DIR, f"candidate_gen{gen:03d}_{name}.py")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -214,4 +225,5 @@ class DiffCoder:
                 "innovation": innovation, "raw": raw_diff,
                 "mode": "diff",
                 "fallback_reason": retry_note or None,
-                "knowledge_ids": declared_ids or list(knowledge_ids or [])}
+                "knowledge_ids": declared_ids or list(knowledge_ids or []),
+                "operator_cards": operator_cards}

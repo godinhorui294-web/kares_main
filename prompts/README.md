@@ -34,7 +34,9 @@ prompts/
 | `{{pool_summary}}` | Structural summary of same-generation algorithms | algorithm pool |
 | `{{history_trajectory}}` | Cross-generation best trajectory | algorithm pool history |
 | `{{reflection}}` | Dual-track reflection output (Rh+Rv) | dual_reflection |
-| `{{knowledge}}` | Retrieved knowledge fragments | knowledge_base |
+| `{{knowledge}}` | Retrieved knowledge fragments (rendered as operator cards) | knowledge_base |
+| `{{knowledge_ids}}` | Retrieved knowledge node ids | knowledge_base |
+| `{{candidate_mode}}` | Candidate layer: exploit / fuse / explore | orchestrator `_build_candidate_plan` |
 | `{{eval_report}}` | Evaluation report | mechanical_barrier |
 | `{{candidate_code}}` | Candidate code to repair | mechanical_barrier |
 | `{{forbidden_patterns}}` | Forbidden patterns (failure cases) | knowledge sedimentation |

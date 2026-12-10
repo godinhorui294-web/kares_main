@@ -57,6 +57,87 @@ def _cosine(tf1: Dict[str, int], tf2: Dict[str, int]) -> float:
     return dot / (n1 * n2) if n1 and n2 else 0.0
 
 
+# ---------- operator cards ----------
+# The knowledge graph stores structured operator fields inside text_for_index
+# as "label: value" lines (e.g. "crossover_operators: [...]"). Split them into
+# composable cards keyed by universal design dimension (not by GA-specific
+# operator slot), so SA/TS/ACO/PSO mechanisms remain representable. The
+# paradigm (GA/SA/TS/...) is kept as a tag from the node's category.
+_OPERATOR_SECTION_TO_DIMENSION = {
+    # representation
+    "编码": "encoding",
+    "encoding_guidelines": "encoding",
+    # construction / initialization
+    "initial_population_strategy": "construction",
+    "initialization_details": "construction",
+    "derived_heuristics": "construction",
+    # exploitation: intensify around good solutions
+    "selection_mechanism": "exploitation",
+    "elitism_details": "exploitation",
+    "local_search": "exploitation",
+    "local_search_details": "exploitation",
+    # exploration: generate / accept diverse solutions
+    "crossover_operators": "exploration",
+    "mutation_operators": "exploration",
+    "acceptance_criterion": "exploration",
+    "velocity_update": "exploration",
+    "destroy_operators": "exploration",
+    # adaptation: parameters, schedules, weights, tenure
+    "参数": "adaptation",
+    "hybrid_strategy_rules": "adaptation",
+    "cooling_schedule": "adaptation",
+    "temperature_schedule": "adaptation",
+    "tabu_list": "adaptation",
+    "tabu_tenure": "adaptation",
+    "aspiration_criterion": "adaptation",
+    "pheromone_update": "adaptation",
+    "pheromone_evaporation": "adaptation",
+    "inertia_weight": "adaptation",
+    "adaptive_operator_weights": "adaptation",
+    # exploitation: neighborhood structures (SA/TS/ALNS)
+    "neighborhood_structure": "exploitation",
+    # construction: ALNS repair operators
+    "repair_operators": "construction",
+    # constraints
+    "constraint_handling_details": "constraint",
+}
+
+
+def _parse_operator_sections(text: str) -> Dict[str, str]:
+    """Parse 'label: value' sections from a node's text_for_index.
+
+    Only labels mapped to a universal design dimension are kept. Continuation
+    lines are appended to the current dimension until the next label appears.
+    """
+    sections: Dict[str, str] = {}
+    current_dimension = None
+    current_lines: List[str] = []
+
+    def _flush():
+        if current_dimension and current_lines:
+            value = " ".join(x for x in current_lines if x).strip()
+            if value:
+                # Several KG labels can map to one dimension (e.g.
+                # selection_mechanism + elitism_details + local_search_details
+                # → exploitation); concatenate instead of overwriting.
+                if sections.get(current_dimension):
+                    sections[current_dimension] += " | " + value
+                else:
+                    sections[current_dimension] = value
+
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*([A-Za-z_\u4e00-\u9fff]+)\s*[:：]\s*(.*)$", line)
+        if m:
+            _flush()
+            label = m.group(1).strip().lower()
+            current_dimension = _OPERATOR_SECTION_TO_DIMENSION.get(label)
+            current_lines = [m.group(2).strip()] if current_dimension else []
+        elif current_dimension:
+            current_lines.append(line.strip())
+    _flush()
+    return sections
+
+
 class KnowledgeBase:
     """Knowledge base: delegates to KnowledgeGraph; falls back to TF-IDF when the graph is missing."""
 
@@ -315,6 +396,7 @@ class KnowledgeBase:
                 sort_key = w_sim * sim + w_solve * solve + w_vi * vi
             else:
                 sort_key = sim
+
             # similarity mode requires sim>0; hybrid/vi/joint allow sim=0 with vi/solve
             if ranking == "similarity" and sim <= 0:
                 continue
@@ -341,8 +423,9 @@ class KnowledgeBase:
     def _solve_score(self, node_id: str, problem_id: str) -> float:
         """
         Solve score: experiment success rate of the knowledge on this problem
-        (positive / total). No experiment data → 0.0 (cold start relies on
-        the sim + vi dimensions).
+        (positive / total). No experiment data → 0.0 for ordinary nodes; for
+        hand-curated seed cards it falls back to base_score as a neutral
+        cold-start prior, so seeds are not buried under evaluated knowledge.
         """
         if not (self._graph_mode and self.graph is not None):
             return 0.0
@@ -355,11 +438,39 @@ class KnowledgeBase:
         neg = stats.get("negative", 0)
         total = pos + neu + neg
         if total == 0:
-            return 0.0
+            node = self.graph.get_node(node_id) or {}
+            return float(node.get("base_score", 0.5)) if node.get("kind") == "seed" else 0.0
         return pos / total
 
+    def operator_cards_for_item(self, item: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Turn one retrieved knowledge entry into dimension-level operator cards."""
+        meta = item.get("meta") or {}
+        text = meta.get("text_for_index") or item.get("text", "")
+        sections = _parse_operator_sections(text)
+        paradigm = meta.get("category") or "unknown"
+        cards = []
+        for dimension, value in sections.items():
+            cards.append({
+                "card_id": f"{item['id']}::{dimension}",
+                "node_id": item["id"],
+                "dimension": dimension,
+                "paradigm": paradigm,
+                "text": value,
+                "source": item.get("source", ""),
+                "vi": item.get("vi"),
+                "solve": item.get("solve"),
+            })
+        return cards
+
     def format_knowledge(self, items: List[Dict]) -> str:
-        """Format retrieval results as text injectable into prompts."""
+        """Format retrieval results as text injectable into prompts.
+
+        When operator cards are enabled, structured dimension fields are
+        rendered as `[node_id::dimension] dimension: ...` cards so the LLM can
+        borrow a specific mechanism and declare it for dimension-level vi
+        attribution. Nodes without parseable dimension fields keep the original
+        free-text rendering.
+        """
         if not items:
             return "(no relevant knowledge retrieved)"
         lines = []
@@ -370,8 +481,111 @@ class KnowledgeBase:
             if "solve" in it:
                 tags.append(f"solve={it['solve']:.2f}")
             tag_str = f" | {' '.join(tags)}" if tags else ""
-            lines.append(f"[{i}] Source: {it['source']} (similarity {it['score']}{tag_str})")
-            lines.append(it["text"])
+            meta = it.get("meta") or {}
+            name = meta.get("algorithm_name") or ""
+            name_str = f" | {name}" if name else ""
+            lines.append(f"[{i}] Node {it['id']}{name_str} | Source: {it['source']} "
+                         f"(similarity {it['score']}{tag_str})")
+            cards = self.operator_cards_for_item(it) if config.OPERATOR_CARDS_ENABLED else []
+            if cards:
+                desc = meta.get("description") or ""
+                if desc:
+                    lines.append(f"    Summary: {desc}")
+                for c in cards:
+                    lines.append(f"    - [{c['card_id']}] {c['dimension']} ({c['paradigm']}): {c['text']}")
+            else:
+                lines.append(it["text"])
+            lines.append("")
+        return "\n".join(lines)
+
+    def select_operator_cards(self, items: List[Dict], max_cards: int = None,
+                              prefer_distinct_dimensions: bool = True) -> List[Dict[str, Any]]:
+        """Select at most `max_cards` dimension cards from ranked retrieval items.
+
+        Items are already ranked by the retrieval policy. We first take one card
+        per dimension (in item order) to maximize attribution separation, then
+        fill the remaining slots from the leftover cards. This keeps the prompt
+        focused on a small, attributable set even when each node contains
+        several dimensions.
+        """
+        if not config.OPERATOR_CARDS_ENABLED:
+            return []
+        limit = max_cards or config.OPERATOR_CARDS_PER_CANDIDATE
+        cards: List[Dict[str, Any]] = []
+        for it in items:
+            cards.extend(self.operator_cards_for_item(it))
+        if not cards:
+            return []
+        if not prefer_distinct_dimensions:
+            return cards[:limit]
+        # Prefer one card per node and one per dimension: this separates
+        # paper-level provenance from dimension-level attribution.
+        selected: List[Dict[str, Any]] = []
+        seen_dims = set()
+        seen_nodes = set()
+        for it in items:
+            nid = it["id"]
+            if nid in seen_nodes:
+                continue
+            node_cards = self.operator_cards_for_item(it)
+            if not node_cards:
+                continue
+            pick = next((c for c in node_cards if c["dimension"] not in seen_dims), node_cards[0])
+            selected.append(pick)
+            seen_dims.add(pick["dimension"])
+            seen_nodes.add(nid)
+            if len(selected) >= limit:
+                return selected
+        # Fill remaining slots with unseen dimensions, then any leftover card.
+        for c in cards:
+            if c in selected or c["dimension"] in seen_dims:
+                continue
+            selected.append(c)
+            seen_dims.add(c["dimension"])
+            if len(selected) >= limit:
+                return selected
+        for c in cards:
+            if c not in selected:
+                selected.append(c)
+                if len(selected) >= limit:
+                    break
+        return selected[:limit]
+
+    def format_knowledge_cards(self, items: List[Dict], max_cards: int = None) -> str:
+        """Render only the selected operator cards for one candidate.
+
+        Falls back to format_knowledge when no dimension card can be parsed.
+        """
+        if not items:
+            return "(no relevant knowledge retrieved)"
+        cards = self.select_operator_cards(items, max_cards=max_cards)
+        if not cards:
+            return self.format_knowledge(items)
+        by_node: Dict[str, List[Dict[str, Any]]] = {}
+        for c in cards:
+            by_node.setdefault(c["node_id"], []).append(c)
+        lines = []
+        for i, it in enumerate(items, 1):
+            nid = it["id"]
+            node_cards = by_node.get(nid)
+            if not node_cards:
+                continue
+            meta = it.get("meta") or {}
+            name = meta.get("algorithm_name") or ""
+            name_str = f" | {name}" if name else ""
+            tags = []
+            if "vi" in it:
+                tags.append(f"vi={it['vi']:.2f}")
+            if "solve" in it:
+                tags.append(f"solve={it['solve']:.2f}")
+            tag_str = f" | {' '.join(tags)}" if tags else ""
+            lines.append(f"[{i}] Node {nid}{name_str} | Source: {it['source']} "
+                         f"(similarity {it['score']}{tag_str})")
+            desc = meta.get("description") or ""
+            if desc:
+                lines.append(f"    Summary: {desc}")
+            for c in node_cards:
+                lines.append(f"    - [{c['card_id']}] {c['dimension']} ({c['paradigm']}): {c['text']}")
             lines.append("")
         return "\n".join(lines)
 
@@ -381,25 +595,29 @@ class KnowledgeBase:
         block requiring the LLM to fuse the core mechanisms of both entries.
         Falls back to plain format_knowledge output when len(items) < 2.
         """
-        base = self.format_knowledge(items)
-        if len(items) < 2:
+        cards = self.select_operator_cards(items, max_cards=2)
+        base = self.format_knowledge_cards(items, max_cards=2) if cards else self.format_knowledge(items)
+        if len(cards) < 2:
             return base
         fusion_instruction = (
             "\n[Knowledge fusion instructions]\n"
-            "Two knowledge entries from different sources are provided below. You must "
+            "Two operator cards selected from the retrieved knowledge are provided below. You must "
             "**fuse the core mechanisms of both** into the generated algorithm, producing "
             "a single coherent new variant rather than picking one or concatenating them. "
+            "The two cards may come from different paradigms (e.g. SA acceptance + TS tabu "
+            "memory + GA population); paradigm purity is not a goal, solution quality is. "
             "Specifically:\n"
-            "1. Identify the complementary dimensions of the two entries (e.g. one "
-            "provides the encoding strategy while the other provides the selection "
-            "mechanism; one drives global search while the other strengthens local "
-            "refinement).\n"
+            "1. Identify the complementary dimensions of the two cards (e.g. one "
+            "provides the encoding strategy while the other provides the exploration "
+            "mechanism; one drives global search while the other adapts parameters).\n"
             "2. Design a unified structure so both entries work together within one "
             "algorithmic framework.\n"
             "3. State the fusion approach and the expected synergy explicitly (1-2 "
             "sentences) in the \"Innovation\" header comment.\n"
             "4. Declare both knowledge node ids in the borrowed-knowledge header: "
-            "# Borrowed knowledge: [K_p_xxx, K_p_yyy]"
+            "# Borrowed knowledge: [K_p_xxx, K_p_yyy]\n"
+            "5. Declare the exact operator cards you fused, for dimension-level attribution: "
+            "# Borrowed operators: [K_p_xxx::exploration, K_p_yyy::adaptation]"
         )
         return base + fusion_instruction
 
@@ -590,11 +808,14 @@ class KnowledgeBase:
     def update_vi(self, knowledge_ids: List[str], fitness: float,
                   run_id: str, gen: int, success: bool = True,
                   weight: float = 1.0, problem_id: Optional[str] = None,
-                  parent_fitness: Optional[float] = None):
+                  parent_fitness: Optional[float] = None,
+                  operator_cards: Optional[List[str]] = None):
         """Write experiment results back to the vi values of the involved
         knowledge nodes (called on both the success and failure branches).
         parent_fitness: fitness of the sampled parent; when None, the graph
         internally falls back to the baseline.
+        operator_cards: declared `<node_id>::<stage>` cards; when provided,
+        the same observation is also accumulated into the node's dimension_stats.
         """
         if not knowledge_ids:
             return
@@ -608,6 +829,7 @@ class KnowledgeBase:
             fitness=fitness, baseline=self.baseline_fitness,
             run_id=run_id, gen=gen, success=success, weight=weight,
             parent_fitness=parent_fitness,
+            operator_cards=operator_cards,
         )
 
     def save_graph(self, backup: bool = False):
