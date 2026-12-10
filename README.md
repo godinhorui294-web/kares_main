@@ -99,31 +99,6 @@ to `outputs/`.
 Editing `problems/<problem>/constraints.md` takes effect from the next
 generation onward.
 
-## Algorithm Interface Contract
-
-Generated algorithms must expose:
-
-- **Scheduler interaction** — the environment injects a fixed scheduler; the
-  algorithm calls `scheduler.simulate(chromosome)` or
-  `scheduler.simulate_decoded(task_order, uav_assignment)` and must not modify
-  fitness computation or constraint logic.
-- **Algorithm class** (name containing `GA` / `Algorithm` / `Optimizer` / `PSO`
-  / `SA` / `DE` / `Search`):
-  - `__init__(self, scheduler, **kwargs)`
-  - `run(self, verbose=False) -> dict` returning at least `best_fitness`,
-    `best_result`, `best_individual`, `evaluation_count`, `generations_completed`
-
-Reference implementation:
-[`algorithms/baseline/uav_firefighting_soga.py`](algorithms/baseline/uav_firefighting_soga.py).
-
-## Results
-
-On 30 UAV forest firefighting instances, KARES improves upon the strongest
-baseline (AlphaEvolve) by ~65.6% on average, and outperforms EoH and ReEvo by
-~127.9% and ~126.8% respectively. Detailed tables are available in
-[outputs/paper_table.md](outputs/paper_table.md); the underlying per-run data
-is kept under `outputs/` for reproducibility.
-
 ## Citation
 
 If you use KARES in your research, please cite:
