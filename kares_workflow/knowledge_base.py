@@ -24,6 +24,7 @@ import re
 from typing import List, Dict, Any, Optional
 
 from . import config
+from .retrieval_index import HybridScorer
 
 
 # ---------- text utilities ----------
@@ -166,6 +167,16 @@ class KnowledgeBase:
                   f"(problem={self.problem_id})")
         # make sure the index is ready
         self._tf_index = [_tf(_tokenize(e["text"])) for e in self.entries]
+        # 混合词面索引：BM25 + token bigram；"tfidf" 时保持论文口径不启用
+        self._backend = getattr(config, "RETRIEVAL_BACKEND", "tfidf")
+        self._hybrid = None
+        if self._backend == "hybrid" and self.entries:
+            self._hybrid = HybridScorer(
+                [_tokenize(e["text"]) for e in self.entries],
+                w_bm25=getattr(config, "RETRIEVAL_BM25_W", 0.5),
+                w_ngram=getattr(config, "RETRIEVAL_NGRAM_W", 0.3),
+                w_tfidf=getattr(config, "RETRIEVAL_TFIDF_W", 0.2),
+            )
 
     # ==================== graph loading (with fallback) ====================
     def _try_load_graph(self):
@@ -353,7 +364,15 @@ class KnowledgeBase:
         if not self.entries or not query.strip():
             return []
         pid = problem_id or self.problem_id
-        q_tf = _tf(_tokenize(query))
+        q_tokens = _tokenize(query)
+        q_tf = _tf(q_tokens)
+        # 相似度预先整批算好：混合后端一次算 BM25/bigram/TF-IDF 三路再融合
+        sim_parts = None
+        if self._hybrid is not None:
+            sims, bm, ng, tf = self._hybrid.scores(q_tokens)
+            sim_parts = {"bm25": bm, "ngram": ng, "tfidf": tf}
+        else:
+            sims = [_cosine(q_tf, e_tf) for e_tf in self._tf_index]
         gamma = self.vi_config_gamma if hasattr(self, "vi_config_gamma") else \
             config.VI_CONFIG.get("hybrid_gamma", 0.5)
         delta = config.VI_CONFIG.get("hybrid_delta", 0.5)
@@ -363,8 +382,8 @@ class KnowledgeBase:
 
         graph_on = self._graph_mode and self.graph is not None
         scored = []  # (sort_key, sim, vi, solve, idx)
-        for idx, e_tf in enumerate(self._tf_index):
-            sim = _cosine(q_tf, e_tf)
+        for idx in range(len(self.entries)):
+            sim = sims[idx]
             e = self.entries[idx]
             vi = 0.0
             solve = 0.0
@@ -411,6 +430,8 @@ class KnowledgeBase:
                 "text": e["text"], "score": round(sim, 4),
                 "meta": e.get("meta", {}),
             }
+            if sim_parts is not None:
+                item["sim_parts"] = {k: round(v[idx], 4) for k, v in sim_parts.items()}
             if graph_on:
                 item["node_id"] = e["id"]
                 item["vi"] = round(vi, 4)
@@ -804,6 +825,33 @@ class KnowledgeBase:
         if self._graph_mode and self.graph is not None:
             pid = problem_id or self.problem_id
             self.graph.update_problem_best(pid, fitness)
+
+    def set_baseline_instances(self, fitnesses: List[Optional[float]],
+                               problem_id: Optional[str] = None):
+        """记录逐实例基线：per-instance 诊断要靠它判断"哪类实例变差"。
+
+        存在 problem 节点上，跳过后重跑时可以直接复用，不必重新评测基线。
+        """
+        if not (self._graph_mode and self.graph is not None) or not fitnesses:
+            return
+        pid = problem_id or self.problem_id
+        p = self.graph.ensure_problem(pid)
+        p["baseline_fitnesses"] = list(fitnesses)
+        # 实例清单也可能在不同 run 间变化，记录顺序供对照
+        p["baseline_instance_count"] = len(fitnesses)
+        self.graph.save(backup=False)
+
+    def get_baseline_instances(self, problem_id: Optional[str] = None
+                               ) -> Optional[List[Optional[float]]]:
+        """读取已缓存的逐实例基线；没有则返回 None。"""
+        if not (self._graph_mode and self.graph is not None):
+            return None
+        pid = problem_id or self.problem_id
+        p = self.graph._problem_index.get(pid)
+        if not p:
+            return None
+        vals = p.get("baseline_fitnesses")
+        return list(vals) if vals else None
 
     def update_vi(self, knowledge_ids: List[str], fitness: float,
                   run_id: str, gen: int, success: bool = True,

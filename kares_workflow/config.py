@@ -160,12 +160,57 @@ ADAPTIVE_A_BASE = 2.0          # base offset: selection pressure during normal s
 ADAPTIVE_A_MAX = 30.0          # offset cap under prolonged stagnation
 ADAPTIVE_GAMMA = 2.5           # growth factor of the offset per stagnant iteration
 
+# ==================== v2 流水线开关 ====================
+# PIPELINE_V2=False 时下面所有开关被强制关闭，行为回到论文提交时的流水线，
+# 便于复现论文结果；逐项关闭也可以只回退某个环节。
+PIPELINE_V2 = True
+
+# 生成端：先产出设计规格（不给代码），验证通过后才落代码
+DESIGN_STAGE_ENABLED = PIPELINE_V2
+DESIGN_MAX_ROUNDS = 2              # 被验证器拒绝后重新设计的最大轮数
+DESIGN_LLM_VERIFY = PIPELINE_V2    # 第二层语义验证（声称借用的算子 vs 设计文本）
+DESIGN_REQUIRED_DIMENSIONS = ("encoding", "construction", "exploitation", "exploration")
+DESIGN_DIR_NAME = "designs"        # outputs/<run>/designs/
+# 设计被验证器否掉后的处理：
+#   "fallback" = 退回无规格生成（保住每代候选数）
+#   "skip"     = 丢弃该候选（省评估预算，用于量化 verifier 的节省效果）
+DESIGN_REJECT_BEHAVIOR = "fallback"
+
+# 生成端：有界工具循环（读实例 / 查接口 / 读基线 / 小样本试跑）
+GENERATION_TOOLS_ENABLED = PIPELINE_V2
+GENERATION_TOOL_MAX_CALLS = 3
+GENERATION_TOOL_QUICK_RUN = PIPELINE_V2
+GENERATION_TOOL_QUICK_POP = 60
+GENERATION_TOOL_QUICK_GEN = 30
+GENERATION_TOOL_QUICK_TIMEOUT = 60
+GENERATION_TOOL_QUICK_CEILING = 1800
+
+# 修复端：结构化补丁 + 回归门 + 失败函数定位
+BARRIER_DIFF_REPAIR = PIPELINE_V2
+BARRIER_REGRESSION_GATE = PIPELINE_V2
+BARRIER_TARGETED_FUNCTIONS = PIPELINE_V2
+
+# 反馈粒度：per-instance 结构化诊断
+DIAGNOSTICS_ENABLED = PIPELINE_V2
+
+# 检索：混合打分（BM25 + 字符 n-gram + TF-IDF），"tfidf" 回到论文口径
+RETRIEVAL_BACKEND = "hybrid" if PIPELINE_V2 else "tfidf"
+RETRIEVAL_BM25_W = 0.5
+RETRIEVAL_NGRAM_W = 0.3
+RETRIEVAL_TFIDF_W = 0.2
+
+# 可观测性：每次 LLM 调用与运行配置落盘
+TRACE_ENABLED = True
+TRACE_DIR_NAME = "trace"
+
 # ==================== Model roles ====================
 # role -> config_type name in the root config (primary/evaluation/kimi)
 MODEL_ROLES = {
     "generation": "primary",     # candidate generation (deepseek-v4-flash)
     "reflection": "evaluation",  # dual-track reflection (qwen-max)
     "barrier": "evaluation",     # barrier evaluation/improvement/verification (qwen-max)
+    "design": "evaluation",      # design spec proposal
+    "verify": "evaluation",      # design spec verification
 }
 
 

@@ -17,6 +17,7 @@ Designed to minimize LLM calls: mechanical pre-checks and the sandbox run
 first; the LLM is only invoked on failure.
 """
 import ast
+import copy
 import json
 import math
 import os
@@ -29,6 +30,8 @@ from .problem_loader import ProblemLoader
 from .evaluator import find_scheduler_and_algorithm_classes, _run_one, evaluate_algorithm
 from .coders import extract_code, apply_diff_with_retry
 from .coders.diff_prompts import build_diff_format_suffix
+from .diagnostics import build_diagnosis, format_diagnosis, locate_failing_functions
+from .trace import record_event
 
 
 def _syntax_check(code: str) -> Optional[str]:
@@ -63,7 +66,8 @@ class MechanicalBarrier:
     def barrier(self, candidate: Dict, instance_file: Optional[str] = None,
                 instance_files: Optional[List[str]] = None,
                 baseline_fitness: Optional[float] = None,
-                seed: int = 42) -> Dict:
+                seed: int = 42,
+                baseline_fitnesses: Optional[List[Optional[float]]] = None) -> Dict:
         """
         Run the barrier pipeline on a candidate.
 
@@ -74,6 +78,8 @@ class MechanicalBarrier:
             instance_files: instances for quick evaluation (pass all of them;
               the barrier takes its own subset)
             baseline_fitness: baseline fitness used for performance verification
+            baseline_fitnesses: baseline per-instance fitness (same order as
+              instance_files); enables the per-instance diagnosis
         Returns:
             {passed, code, path, rounds, report, forbidden_pattern, quick_eval}
         """
@@ -81,13 +87,36 @@ class MechanicalBarrier:
         path = candidate["path"]
 
         eval_report = None
+        prev_code = code
+        prev_report = None
         for rnd in range(1, self.max_rounds + 1):
             # 1. mechanical pre-checks + quick evaluation (performance verification)
             report = self._build_eval_report(
                 code, path, instance_file, instance_files,
-                baseline_fitness, seed,
+                baseline_fitness, seed, baseline_fitnesses,
             )
+            report["round"] = rnd
             eval_report = report
+
+            # 回归门：上一轮修复如果让"原本能跑的实例"变差，回退到修复前的代码，
+            # 并把回归事实作为新的证据交给修复 agent（不再重复消耗一次评测）
+            if (config.BARRIER_REGRESSION_GATE and prev_report is not None
+                    and report["verdict"] != "PASS"
+                    and self._is_regression(prev_report, report)):
+                record_event(
+                    "barrier_regression", round=rnd,
+                    path=path,
+                    prev=self._quick_signature(prev_report, with_names=False),
+                    cur=self._quick_signature(report, with_names=False),
+                )
+                code = prev_code
+                _write(path, code)
+                report = copy.deepcopy(prev_report)
+                report["round"] = rnd
+                report["regression_note"] = (
+                    "The last repair regressed: instances that previously ran now fail or get worse. "
+                    "It has been reverted. Keep those instances passing while fixing the remaining errors.")
+
             if report["verdict"] == "PASS":
                 quick = report.get("quick_eval")
                 sandbox_f = quick.get("mean_fitness") if quick else None
@@ -97,15 +126,16 @@ class MechanicalBarrier:
                         "quick_eval": quick}
 
             # 2. improvement agent:
-            #    repair strategy is controlled by config.BARRIER_USE_DIFF:
-            #    - True: SEARCH/REPLACE patches (diff mode)
-            #    - False: full rewrite (base mode, the current default; the
-            #      diff format is not stable enough)
-            use_diff = config.BARRIER_USE_DIFF
+            #    - BARRIER_DIFF_REPAIR=True: SEARCH/REPLACE patches (diff mode),
+            #      falling back to a full rewrite when patching fails
+            #    - False: full rewrite (paper v1 behavior)
+            use_diff = config.BARRIER_DIFF_REPAIR
+            prev_code = code
+            prev_report = report
             repaired = self._improve(code, report, use_diff=use_diff)
             if not repaired:
-                # repair failed; try the next round
-                continue
+                # no actionable repair: another identical evaluation would be wasted
+                break
 
             # 3. verification agent (LLM structural-consistency check)
             verified = self._verify(code, repaired, report)
@@ -124,33 +154,69 @@ class MechanicalBarrier:
         # all rounds failed
         forbidden = self._make_forbidden_pattern(candidate, eval_report)
         return {"passed": False, "code": code, "path": path,
-                "rounds": self.max_rounds, "report": eval_report,
+                "rounds": (eval_report or {}).get("round", self.max_rounds),
+                "report": eval_report,
                 "forbidden_pattern": forbidden, "quick_eval": None}
+
+    @staticmethod
+    def _quick_signature(report: Dict, with_names: bool = True) -> Dict:
+        """评测报告的快速指纹：通过实例集合 + 均值，用于回归比较。"""
+        quick = (report or {}).get("quick_eval") or {}
+        obs = quick.get("observations") or []
+        passing = {o.get("instance") for o in obs if o.get("ok")}
+        sig = {
+            "completed": quick.get("completed", 0),
+            "mean": quick.get("mean_fitness"),
+        }
+        if with_names:
+            sig["passing"] = passing
+            sig["n_passing"] = len(passing)
+        return sig
+
+    def _is_regression(self, prev: Dict, cur: Dict) -> bool:
+        """回归判定：通过实例集合变小，或通过实例数不变但均值明显下降。"""
+        p = self._quick_signature(prev)
+        c = self._quick_signature(cur)
+        if not p.get("n_passing"):
+            return False  # 上一轮本来就没有能跑的实例，无所谓回归
+        if c["n_passing"] < p["n_passing"]:
+            return True
+        pm, cm = p.get("mean"), c.get("mean")
+        if (c["n_passing"] == p["n_passing"] and pm is not None and cm is not None
+                and pm == pm and cm == cm and pm > 0):
+            return cm < pm - max(1e-9, 0.02 * abs(pm))
+        return False
 
     def _build_eval_report(self, code: str, path: str,
                            instance_file: Optional[str],
                            instance_files: Optional[List[str]],
                            baseline_fitness: Optional[float],
-                           seed: int) -> Dict:
+                           seed: int,
+                           baseline_fitnesses: Optional[List[Optional[float]]] = None) -> Dict:
         """Build an evaluation report covering syntax, interface, runtime and performance dimensions."""
+        # 结构化诊断落点：所有 FAIL 分支都会带上 diagnosis / failing_functions
+        diag = None
+        failing_functions: List[str] = []
         # syntax
         syn_err = _syntax_check(code)
         if syn_err:
-            return {"verdict": "FAIL", "errors": [
+            report = {"verdict": "FAIL", "errors": [
                 {"err_type": "syntax", "loc": "?", "description": syn_err,
                  "fix_suggestion": "fix the syntax error"}],
                 "summary": syn_err, "quick_eval": None,
                 "baseline_fitness": baseline_fitness}
+            return self._with_diagnosis(report, code, diag, ["?"])
 
         # interface
         ok, msg, info = _interface_check(code)
         if not ok:
-            return {"verdict": "FAIL", "errors": [
+            report = {"verdict": "FAIL", "errors": [
                 {"err_type": "constraint", "loc": "class",
                  "description": msg,
                  "fix_suggestion": "make sure the code exposes a scheduler class with __init__(self, data_file) and an algorithm class with __init__(self, scheduler)"}],
                 "summary": msg, "quick_eval": None,
                 "baseline_fitness": baseline_fitness}
+            return self._with_diagnosis(report, code, diag, ["class"])
 
         run_path = _resolve_run_path(code, path)
         quick = None
@@ -164,6 +230,11 @@ class MechanicalBarrier:
                 timeout_per_inst=config.EVAL_TIME_BUDGET_PER_INST,
                 env_scheduler_path=self.problem.env_scheduler_path,
             )
+            if config.DIAGNOSTICS_ENABLED:
+                base_slice = None
+                if baseline_fitnesses:
+                    base_slice = list(baseline_fitnesses[:len(quick_files)])
+                diag = build_diagnosis(quick.get("observations") or [], base_slice)
         else:
             # legacy behavior: single-instance sandbox pre-run
             inst = instance_file or (self.problem.get_instances(1) or [None])[0]
@@ -172,31 +243,54 @@ class MechanicalBarrier:
                                    env_scheduler_path=self.problem.env_scheduler_path)
                 if not sandbox.get("ok"):
                     err = sandbox.get("error", "unknown")[:600]
-                    return {"verdict": "FAIL", "errors": [
+                    report = {"verdict": "FAIL", "errors": [
                         {"err_type": "runtime", "loc": "run()",
                          "description": err,
-                         "fix_suggestion": "fix the runtime error so run() returns best_fitness normally"}],
+                         "fix_suggestion": self._gen_fix_suggestion(err)}],
                         "summary": "sandbox run failed", "quick_eval": None,
                         "baseline_fitness": baseline_fitness}
+                    return self._with_diagnosis(report, code, diag, [])
                 quick = {
                     "ok": True,
                     "mean_fitness": sandbox.get("best_fitness"),
                     "completed": 1, "total": 1, "std": 0.0,
                     "errors": [],
                     "fitnesses": [sandbox.get("best_fitness")],
+                    "observations": [{"instance": os.path.basename(inst), "ok": True,
+                                      "fitness": sandbox.get("best_fitness"),
+                                      "error": None, "error_class": "none"}],
                 }
 
         # performance / quality checks
         perf_errs = self._performance_errors(quick, baseline_fitness) if quick else []
         if perf_errs:
-            return {"verdict": "FAIL", "errors": perf_errs,
-                    "summary": "quick evaluation failed the performance/runtime checks",
-                    "quick_eval": quick,
-                    "baseline_fitness": baseline_fitness}
+            report = {"verdict": "FAIL", "errors": perf_errs,
+                      "summary": "quick evaluation failed the performance/runtime checks",
+                      "quick_eval": quick,
+                      "baseline_fitness": baseline_fitness}
+            return self._with_diagnosis(report, code, diag, [])
 
         return {"verdict": "PASS", "errors": [],
                 "summary": "quick evaluation passed", "quick_eval": quick,
-                "baseline_fitness": baseline_fitness}
+                "baseline_fitness": baseline_fitness,
+                "diagnosis": diag, "failing_functions": [],
+                "diagnosis_text": format_diagnosis(diag) if diag else ""}
+
+    def _with_diagnosis(self, report: Dict, code: str,
+                        diag: Optional[Dict], fallback_locs: List[str]) -> Dict:
+        """把诊断与失败位置补进 FAIL 报告（修复 prompt 直接消费这些字段）。"""
+        if config.DIAGNOSTICS_ENABLED and diag:
+            report["diagnosis"] = diag
+            report["diagnosis_text"] = format_diagnosis(diag)
+        elif diag is not None:
+            report["diagnosis"] = diag
+        if config.BARRIER_TARGETED_FUNCTIONS:
+            err_text = " ".join(str(e.get("description", "")) for e in report.get("errors", []))
+            locs = locate_failing_functions(code, err_text)
+            if not locs and fallback_locs:
+                locs = list(fallback_locs)
+            report["failing_functions"] = locs
+        return report
 
     # EnvScheduler attributes/methods (referenced by _gen_fix_suggestion)
     _ENV_SCHEDULER_INTERFACE = (
@@ -378,16 +472,20 @@ class MechanicalBarrier:
 
     # ---- LLM sub-agents ----
     def _improve(self, code: str, report: Dict, use_diff: bool = False) -> Optional[str]:
-        """Improvement agent: SEARCH/REPLACE patch repair when use_diff=True, otherwise full rewrite."""
+        """Improvement agent: SEARCH/REPLACE patch repair when use_diff=True
+        (falls back to a full rewrite if patching fails), otherwise full rewrite."""
         import logging
         logger = logging.getLogger("kares")
 
         if use_diff:
             logger.info("  repair strategy: SEARCH/REPLACE patch")
-            return self._improve_diff(code, report)
+            patched = self._improve_diff(code, report)
+            if patched:
+                return patched
+            logger.info("  diff repair unavailable; falling back to full rewrite")
         else:
             logger.info("  repair strategy: full rewrite")
-            return self._improve_full(code, report)
+        return self._improve_full(code, report)
 
     def _improve_full(self, code: str, report: Dict) -> Optional[str]:
         """Full-rewrite repair."""

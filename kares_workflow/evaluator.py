@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Optional
 
 from . import config
+from .diagnostics import observations_from_results
 
 _ALGO_NAME_HINTS = ("GA", "Algorithm", "Optimizer", "PSO", "SA", "DE",
                     "Search", "Evolution", "ABC", "Tabu", "Harmony")
@@ -529,6 +530,8 @@ def evaluate_algorithm(candidate_path: str, instance_files: List[str],
     valid = [f for f in fitnesses if f is not None]
     mean_f = statistics.mean(valid) if valid else float("-inf")
     std_f = statistics.pstdev(valid) if len(valid) > 1 else 0.0
+    # 结构化 per-instance 观测：下游诊断/修复都基于它，而不是只拿到均值
+    observations = observations_from_results(instance_files, results)
     return {
         "fitnesses": fitnesses,
         "mean_fitness": mean_f,
@@ -539,6 +542,7 @@ def evaluate_algorithm(candidate_path: str, instance_files: List[str],
         "ok": len(valid) > 0,
         "evals_used": evals_used,
         "budget_exhausted_count": budget_exhausted_count,
+        "observations": observations,
     }
 
 

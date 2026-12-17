@@ -52,13 +52,17 @@ class DiffCoder:
                  knowledge_text: str, forbidden_patterns: str,
                  gen: int,
                  knowledge_ids: list = None,
-                 candidate_mode: str = "exploit") -> Optional[dict]:
+                 candidate_mode: str = "exploit",
+                 design_spec: dict = None,
+                 tools=None) -> Optional[dict]:
         """
         Generate a candidate algorithm incrementally via SEARCH/REPLACE.
 
         Args:
             knowledge_ids: ids of retrieved knowledge nodes (injected into the
                 prompt so the LLM can declare what it borrows)
+            design_spec: 设计规格；为空时行为与论文版一致
+            tools: GenerationTools（仅在退回全量生成时可用）
 
         Returns: {path, code, name, innovation, raw, mode, fallback_reason,
                   knowledge_ids} or None.
@@ -70,6 +74,7 @@ class DiffCoder:
                 knowledge_text=knowledge_text, forbidden_patterns=forbidden_patterns,
                 gen=gen, knowledge_ids=knowledge_ids,
                 candidate_mode=candidate_mode,
+                design_spec=design_spec, tools=tools,
             )
             if result is None:
                 return None
@@ -92,6 +97,9 @@ class DiffCoder:
             knowledge_ids=_format_knowledge_ids(knowledge_ids),
             candidate_mode=candidate_mode,
         )
+        if design_spec:
+            from ..designer import spec_to_prompt_block
+            user_prompt += "\n\n" + spec_to_prompt_block(design_spec)
         # Inject diff format instructions dynamically
         user_prompt += "\n\n" + build_diff_format_suffix()
 

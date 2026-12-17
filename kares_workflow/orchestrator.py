@@ -23,6 +23,10 @@ from .mechanical_barrier import MechanicalBarrier
 from .evaluator import evaluate_algorithm
 from .knowledge_enrichment_agent import KnowledgeEnrichmentAgent
 from .family import classify_family
+from .designer import Designer
+from .design_verifier import DesignVerifier
+from .generation_tools import GenerationTools
+from .trace import get_recorder, record_event
 
 
 class KARESOrchestrator:
@@ -61,6 +65,28 @@ class KARESOrchestrator:
         self.generator = get_coder(config.CODE_GEN_MODE)(self.llm, self.problem)
         self.barrier = MechanicalBarrier(self.llm, self.problem)
 
+        # 可观测性：trace 绑定到本次 run，并落一份配置快照
+        get_recorder().configure(self.run_id, self.run_dir)
+
+        # 生成端两阶段：设计规格 + 验证；有界工具集
+        self.designer = Designer(
+            self.llm, self.problem,
+            out_dir=os.path.join(self.run_dir, config.DESIGN_DIR_NAME),
+        ) if config.DESIGN_STAGE_ENABLED else None
+        self.design_verifier = DesignVerifier(self.llm, self.problem) \
+            if config.DESIGN_STAGE_ENABLED else None
+        self.tools = GenerationTools(
+            self.problem, self.instance_files,
+            work_dir=os.path.join(self.run_dir, "gen_tools"),
+        ) if config.GENERATION_TOOLS_ENABLED else None
+        # 设计期统计（论文指标：评估预算有效利用率 / verifier 拒绝率）
+        self.design_stats = {
+            "proposed": 0, "accepted": 0, "rejected": 0,
+            "parse_failed": 0, "reject_reasons": {},
+            "first_pass_accepted": 0, "tool_calls": 0,
+        }
+        self.baseline_fitnesses = None
+
         # layered exploration: reproducible RNG + stagnation counter
         # (instance fields, read by _step/_build_candidate_plan)
         self.rng = random.Random(self.seed)
@@ -95,6 +121,8 @@ class KARESOrchestrator:
             # skip the evaluation, use the cached fitness
             self._log(f"Skipping baseline evaluation, using cached fitness={cached_fitness:.2f}")
             baseline_fitness = cached_fitness
+            # 缓存里通常没有逐实例基线；诊断会自动退化为"整体对比"
+            self.baseline_fitnesses = self._cached_baseline_fitnesses()
         elif skip_eval and cached_fitness is None:
             # skip requested but nothing cached: evaluate once
             self._log("Skip requested but no cache available; running one baseline evaluation...")
@@ -102,6 +130,7 @@ class KARESOrchestrator:
                                      env_scheduler_path=self.problem.env_scheduler_path,
                                      work_dir=self._eval_work_dir)
             baseline_fitness = res["mean_fitness"]
+            self.baseline_fitnesses = res.get("fitnesses")
             self._log(f"Baseline result: mean_fitness={baseline_fitness:.2f} "
                       f"completed={res['completed']}/{res['total']} std={res['std']:.2f}")
         else:
@@ -111,6 +140,7 @@ class KARESOrchestrator:
                                      env_scheduler_path=self.problem.env_scheduler_path,
                                      work_dir=self._eval_work_dir)
             baseline_fitness = res["mean_fitness"]
+            self.baseline_fitnesses = res.get("fitnesses")
             self._log(f"Baseline result: mean_fitness={baseline_fitness:.2f} "
                       f"completed={res['completed']}/{res['total']} std={res['std']:.2f}")
             if res["errors"]:
@@ -125,6 +155,16 @@ class KARESOrchestrator:
         # baseline for vi computation: record it on the graph's problem node
         self.kb.set_baseline(baseline_fitness)
         self.kb.update_problem_best(baseline_fitness)
+        # 逐实例基线缓存：barrier 的 per-instance 诊断依赖它
+        if self.baseline_fitnesses:
+            self.kb.set_baseline_instances(self.baseline_fitnesses)
+
+    def _cached_baseline_fitnesses(self):
+        """读知识图谱里缓存的逐实例基线（跳过基线评测时使用）。"""
+        try:
+            return self.kb.get_baseline_instances()
+        except Exception:
+            return None
 
     # ---- main loop ----
     def run(self) -> Dict:
@@ -309,6 +349,25 @@ class KARESOrchestrator:
                     candidate_mode = layer
                 self._log(f"    Candidate mode={candidate_mode}")
 
+                # ---- 设计阶段：先出规格并验证，通过后才落代码 ----
+                design_spec = self._propose_design(
+                    gen=gen, cidx=cidx, layer=layer,
+                    parent_code=parent_code,
+                    reflection_text=refl["improvement_text"],
+                    knowledge_text=knowledge_text,
+                    forbidden_patterns=self.kb.forbidden_patterns_text(),
+                    kg_items=kg_items,
+                    candidate_mode=candidate_mode,
+                )
+                if design_spec is None and config.DESIGN_REJECT_BEHAVIOR == "skip":
+                    self._log(f"    Candidate {cidx} skipped: no design passed verification.")
+                    generation_results.append({
+                        "idx": cidx, "layer": layer, "status": "design_reject",
+                        "knowledge_ids": retrieved_ids, "fitness": None,
+                        "parent_fitness": parent_fitness,
+                    })
+                    continue
+
                 candidate = self.generator.generate(
                     best_algorithm=parent_code,
                     reflection_text=refl["improvement_text"],
@@ -317,6 +376,8 @@ class KARESOrchestrator:
                     gen=gen,
                     knowledge_ids=retrieved_ids,
                     candidate_mode=candidate_mode,
+                    design_spec=design_spec,
+                    tools=self.tools,
                 )
                 if not candidate:
                     self._log(f"    Candidate {cidx}: generation failed (no code extracted).")
@@ -353,6 +414,10 @@ class KARESOrchestrator:
                 self._log(f"    Generated candidate {cidx}: {candidate['name']} "
                           f"(Innovation: {candidate['innovation'][:60]}) {mode_info}")
                 self._log(f"    Borrowed knowledge: {candidate_kids}")
+                if candidate.get("tool_calls"):
+                    self.design_stats["tool_calls"] += len(candidate["tool_calls"])
+                    self._log(f"    Generation tools used: "
+                              f"{[c.get('tool') for c in candidate['tool_calls']]}")
 
                 # (4) mechanical barrier (incl. quick evaluation / performance verification)
                 self._log(f"    [4] Candidate {cidx} mechanical barrier (quick evaluation on "
@@ -362,6 +427,7 @@ class KARESOrchestrator:
                     seed=self.seed,
                     instance_files=self.instance_files,
                     baseline_fitness=self.baseline_fitness,
+                    baseline_fitnesses=self.baseline_fitnesses,
                 )
                 if not bar["passed"]:
                     self._log(f"    Candidate {cidx} failed the barrier ({bar['rounds']} rounds).")
@@ -525,6 +591,82 @@ class KARESOrchestrator:
         self.rng.shuffle(plan)  # shuffle so the LLM never sees a fixed ordering
         return plan
 
+    # ---- design stage (spec proposal + verification) ----
+    def _propose_design(self, *, gen: int, cidx: int, layer: str,
+                        parent_code: str, reflection_text: str,
+                        knowledge_text: str, forbidden_patterns: str,
+                        kg_items: list, candidate_mode: str):
+        """设计阶段：产出通过验证的设计规格；全部被拒返回 None。
+
+        被拒时的行为由 config.DESIGN_REJECT_BEHAVIOR 决定：
+        fallback = 退回无规格生成；skip = 丢弃候选（省评估预算）。
+        """
+        if self.designer is None:
+            return None
+        cards = []
+        for it in kg_items:
+            cards.extend(self.kb.operator_cards_for_item(it))
+        card_ids = [c["card_id"] for c in cards if c.get("card_id")]
+        if not cards:
+            self._log(f"    [design] candidate {cidx}: no operator cards, skipping design stage")
+            return None
+
+        feedback = None
+        last_spec = None
+        for attempt in range(1, config.DESIGN_MAX_ROUNDS + 1):
+            spec = self.designer.propose(
+                parent_code=parent_code,
+                reflection_text=reflection_text,
+                knowledge_text=knowledge_text,
+                forbidden_patterns=forbidden_patterns,
+                gen=gen, candidate_mode=candidate_mode,
+                retrieved_cards=cards,
+                feedback=feedback,
+            )
+            self.design_stats["proposed"] += 1
+            if spec is None:
+                self.design_stats["parse_failed"] += 1
+                feedback = ("Your previous answer was not a valid JSON object. "
+                            "Output exactly one JSON object and nothing else.")
+                continue
+            last_spec = spec
+            verdict = (self.design_verifier.verify(spec, retrieved_cards=cards)
+                       if self.design_verifier is not None
+                       else {"verdict": "PASS", "issues": [], "error_count": 0})
+            spec["_verification"] = {k: v for k, v in verdict.items() if k != "semantic"}
+            spec["_attempt"] = attempt
+            if verdict.get("verdict") == "PASS":
+                self.design_stats["accepted"] += 1
+                if attempt == 1:
+                    self.design_stats["first_pass_accepted"] += 1
+                path = self.designer.save(spec, gen, cidx)
+                record_event("design_accepted", gen=gen, cidx=cidx, attempt=attempt,
+                             design_name=spec.get("design_name"),
+                             borrowed=spec.get("borrowed_cards"), path=path)
+                self._log(f"    [design] candidate {cidx} accepted on attempt {attempt}: "
+                          f"{spec.get('design_name')} "
+                          f"(cards={spec.get('borrowed_cards')})")
+                return spec
+
+            self.design_stats["rejected"] += 1
+            errs = [i for i in verdict.get("issues", []) if i.get("severity") == "error"]
+            for i in errs:
+                code = i.get("code", "unknown")
+                self.design_stats["reject_reasons"][code] = \
+                    self.design_stats["reject_reasons"].get(code, 0) + 1
+            self._log(f"    [design] candidate {cidx} attempt {attempt} rejected "
+                      f"({len(errs)} errors: {[i.get('code') for i in errs][:4]})")
+            record_event("design_rejected", gen=gen, cidx=cidx, attempt=attempt,
+                         codes=[i.get("code") for i in verdict.get("issues", [])][:10])
+            feedback = json.dumps(verdict.get("issues", []), ensure_ascii=False)[:2500]
+
+        if last_spec is not None:
+            last_spec["_status"] = "rejected"
+            self.designer.save(last_spec, gen, cidx)
+        self._log(f"    [design] candidate {cidx}: no design passed verification "
+                  f"(behavior={config.DESIGN_REJECT_BEHAVIOR})")
+        return None
+
     # ---- end-of-workflow knowledge enrichment ----
     def _enrich_knowledge(self):
         """Distill this run's new knowledge into the graph via
@@ -618,6 +760,19 @@ class KARESOrchestrator:
             "best_path": best["path"] if best else None,
             "best_meta": best["meta"] if best else None,
             "history": self.pool.history,
+            "design_stats": self.design_stats,
+            "pipeline": {
+                "pipeline_v2": config.PIPELINE_V2,
+                "design_stage": config.DESIGN_STAGE_ENABLED,
+                "design_llm_verify": config.DESIGN_LLM_VERIFY,
+                "design_reject_behavior": config.DESIGN_REJECT_BEHAVIOR,
+                "generation_tools": config.GENERATION_TOOLS_ENABLED,
+                "barrier_diff_repair": config.BARRIER_DIFF_REPAIR,
+                "barrier_regression_gate": config.BARRIER_REGRESSION_GATE,
+                "diagnostics": config.DIAGNOSTICS_ENABLED,
+                "retrieval_backend": config.RETRIEVAL_BACKEND,
+                "trace": config.TRACE_ENABLED,
+            },
         }
         report_path = os.path.join(self.run_dir, "final_report.json")
         with open(report_path, "w", encoding="utf-8") as f:

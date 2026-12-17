@@ -7,6 +7,8 @@ the openai SDK.
 """
 from typing import List, Dict, Optional
 
+import time
+
 try:
     from openai import OpenAI
     _HAS_OPENAI = True
@@ -15,6 +17,7 @@ except ImportError:  # pragma: no cover
     _HAS_OPENAI = False
 
 from . import config
+from .trace import get_recorder
 
 # provider -> OpenAI-compatible base_url
 _PROVIDER_BASE_URL = {
@@ -70,8 +73,12 @@ class LLMClient:
         temperature = cfg.get("temperature", 0.7)
         max_tokens = cfg.get("max_tokens", 16384)
 
+        recorder = get_recorder()
+        t0 = time.time()
+        attempts = 0
         last_err = None
         for attempt in range(max_retries + 1):
+            attempts += 1
             try:
                 resp = client.chat.completions.create(
                     model=model_name,
@@ -79,13 +86,30 @@ class LLMClient:
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-                return resp.choices[0].message.content or ""
+                content = resp.choices[0].message.content or ""
+                usage = getattr(resp, "usage", None)
+                recorder.record_llm(
+                    role=role, model=str(model_name), provider=provider,
+                    messages=messages, output=content,
+                    latency_ms=(time.time() - t0) * 1000.0, attempts=attempts,
+                    usage={
+                        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+                        "completion_tokens": getattr(usage, "completion_tokens", None),
+                        "total_tokens": getattr(usage, "total_tokens", None),
+                    } if usage is not None else {},
+                )
+                return content
             except Exception as e:  # pragma: no cover
                 last_err = e
                 # simple backoff
-                import time
                 if attempt < max_retries:
                     time.sleep(1.5 * (attempt + 1))
+        recorder.record_llm(
+            role=role, model=str(model_name), provider=provider,
+            messages=messages, output="",
+            latency_ms=(time.time() - t0) * 1000.0, attempts=attempts,
+            error=f"{type(last_err).__name__}: {last_err}",
+        )
         raise RuntimeError(f"LLM call failed (role={role}, model={model_name}): {last_err}")
 
     def chat_json(self, messages: List[Dict], role: str = "reflection",
