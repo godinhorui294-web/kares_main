@@ -767,7 +767,7 @@ class KARESOrchestrator:
                 "design_llm_verify": config.DESIGN_LLM_VERIFY,
                 "design_reject_behavior": config.DESIGN_REJECT_BEHAVIOR,
                 "generation_tools": config.GENERATION_TOOLS_ENABLED,
-                "barrier_diff_repair": config.BARRIER_DIFF_REPAIR,
+                "barrier_diff_repair": config.BARRIER_USE_DIFF,
                 "barrier_regression_gate": config.BARRIER_REGRESSION_GATE,
                 "diagnostics": config.DIAGNOSTICS_ENABLED,
                 "retrieval_backend": config.RETRIEVAL_BACKEND,

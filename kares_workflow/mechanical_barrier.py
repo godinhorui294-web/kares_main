@@ -126,10 +126,10 @@ class MechanicalBarrier:
                         "quick_eval": quick}
 
             # 2. improvement agent:
-            #    - BARRIER_DIFF_REPAIR=True: SEARCH/REPLACE patches (diff mode),
+            #    - BARRIER_USE_DIFF=True: SEARCH/REPLACE patches (diff mode),
             #      falling back to a full rewrite when patching fails
-            #    - False: full rewrite (paper v1 behavior)
-            use_diff = config.BARRIER_DIFF_REPAIR
+            #    - False: full rewrite（默认，与论文口径一致）
+            use_diff = config.BARRIER_USE_DIFF
             prev_code = code
             prev_report = report
             repaired = self._improve(code, report, use_diff=use_diff)
